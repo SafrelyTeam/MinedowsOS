@@ -12,7 +12,7 @@
 #include "toolspage.h"
 #include "srvpage.h"
 #include "startuppage.h"
-#include "freeldrpage.h"
+#include "bootpage.h"
 #include "systempage.h"
 #include "generalpage.h"
 
@@ -25,6 +25,7 @@ HICON hDialogIconBig = NULL;
 HICON hDialogIconSmall = NULL;
 
 void MsConfig_OnTabWndSelChange(void);
+void MsConfig_OnSaveChanges(void);
 
 ////////////////////////////////////////////////////////////////////////////////
 // Taken from WinSpy++ 1.7
@@ -123,7 +124,7 @@ BOOL OnCreate(HWND hWnd)
     item.pszText = szTemp;
     (void)TabCtrl_InsertItem(hTabWnd, 1, &item);
 
-    LoadString(hInst, IDS_TAB_FREELDR, szTemp, 256);
+    LoadString(hInst, IDS_TAB_BOOT, szTemp, 256);
     memset(&item, 0, sizeof(TCITEM));
     item.mask = TCIF_TEXT;
     item.pszText = szTemp;
@@ -149,8 +150,7 @@ BOOL OnCreate(HWND hWnd)
 
     MsConfig_OnTabWndSelChange();
 
-    // FIXME: We don't support applying anything
-    EnableWindow(GetDlgItem(hWnd, IDOK), FALSE);
+    EnableWindow(GetDlgItem(hWnd, IDOK), TRUE);
     EnableWindow(GetDlgItem(hWnd, IDC_BTN_APPLY), FALSE);
     EnableWindow(GetDlgItem(hWnd, IDC_BTN_HELP), FALSE);
     return TRUE;
@@ -244,6 +244,11 @@ SetDialogIcon(HWND hDlg)
 }
 
 
+void MsConfig_OnSaveChanges(void)
+{
+    SaveBootSettings();
+}
+
 /* Message handler for dialog box. */
 INT_PTR CALLBACK
 MsConfigWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
@@ -279,7 +284,13 @@ MsConfigWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 
             if (LOWORD(wParam) == IDOK)
             {
-                //MsConfig_OnSaveChanges();
+                MsConfig_OnSaveChanges();
+            }
+            else if (LOWORD(wParam) == IDC_BTN_APPLY)
+            {
+                MsConfig_OnSaveChanges();
+                EnableWindow(GetDlgItem(hDlg, IDC_BTN_APPLY), FALSE);
+                return TRUE;
             }
 
             if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL) {

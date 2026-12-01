@@ -409,6 +409,66 @@ IsDriveLetterReserved(IN PUNICODE_STRING DriveLetter,
     return Reserved;
 }
 
+BOOLEAN
+MountMgrIsDriveNumber(
+    _In_ PUNICODE_STRING SymbolicLinkName,
+    _Out_ PULONG NumberChars)
+{
+    static const WCHAR Prefix[] = L"\\DosDevices\\";
+    ULONG LinkChars;
+    ULONG Index;
+
+    LinkChars = SymbolicLinkName->Length / sizeof(WCHAR);
+    if (LinkChars <= ARRAYSIZE(Prefix) ||
+        _wcsnicmp(SymbolicLinkName->Buffer, Prefix, ARRAYSIZE(Prefix) - 1) != 0 ||
+        SymbolicLinkName->Buffer[LinkChars - 1] != L':')
+        return FALSE;
+
+    *NumberChars = LinkChars - (ARRAYSIZE(Prefix) - 1) - 1;
+    for (Index = 0; Index < *NumberChars; Index++)
+    {
+        WCHAR Digit = SymbolicLinkName->Buffer[ARRAYSIZE(Prefix) - 1 + Index];
+        if (Digit < L'0' || Digit > L'9')
+            return FALSE;
+    }
+
+    return *NumberChars != 0;
+}
+
+NTSTATUS
+MountMgrBuildDriveNumberName(
+    _Out_ PUNICODE_STRING DriveNumber,
+    _In_ ULONG Number)
+{
+    WCHAR Digits[MAX_DRIVE_NUMBER_DIGITS];
+    ULONG DigitCount = 0;
+    ULONG Value = Number;
+    ULONG Index;
+    ULONG PrefixChars = DosDevices.Length / sizeof(WCHAR);
+
+    do
+    {
+        Digits[DigitCount++] = (WCHAR)(L'0' + (Value % 10));
+        Value /= 10;
+    } while (Value != 0);
+
+    DriveNumber->MaximumLength = DosDevices.Length + (MAX_DRIVE_NUMBER_DIGITS + 2) * sizeof(WCHAR);
+    DriveNumber->Buffer = AllocatePool(DriveNumber->MaximumLength);
+    if (DriveNumber->Buffer == NULL)
+    {
+        DriveNumber->Length = 0;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlCopyMemory(DriveNumber->Buffer, DosDevices.Buffer, DosDevices.Length);
+    for (Index = 0; Index < DigitCount; Index++)
+        DriveNumber->Buffer[PrefixChars + Index] = Digits[DigitCount - 1 - Index];
+    DriveNumber->Buffer[PrefixChars + DigitCount] = L':';
+    DriveNumber->Buffer[PrefixChars + DigitCount + 1] = UNICODE_NULL;
+    DriveNumber->Length = (PrefixChars + DigitCount + 1) * sizeof(WCHAR);
+    return STATUS_SUCCESS;
+}
+
 /*
  * @implemented
  */
@@ -419,6 +479,8 @@ CreateNewDriveLetterName(OUT PUNICODE_STRING DriveLetter,
                          IN PMOUNTDEV_UNIQUE_ID UniqueId OPTIONAL)
 {
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
+    ULONG Number;
+    UNICODE_STRING DriveNumber;
 
     /* Allocate a big enough buffer to contain the symbolic link */
     DriveLetter->MaximumLength = DosDevices.Length + 3 * sizeof(WCHAR);
@@ -488,6 +550,26 @@ CreateNewDriveLetterName(OUT PUNICODE_STRING DriveLetter,
             DPRINT("Assigned drive %c: to %wZ\n", Letter, DeviceName);
             return Status;
         }
+    }
+
+    for (Number = 0; Number != 0xFFFFFFFF; Number++)
+    {
+        Status = MountMgrBuildDriveNumberName(&DriveNumber, Number);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Status = GlobalCreateSymbolicLink(&DriveNumber, DeviceName);
+        if (NT_SUCCESS(Status))
+        {
+            FreePool(DriveLetter->Buffer);
+            DPRINT("Assigned drive number %wZ to %wZ\n", &DriveNumber, DeviceName);
+            *DriveLetter = DriveNumber;
+            return Status;
+        }
+
+        FreePool(DriveNumber.Buffer);
+        if (Status != STATUS_OBJECT_NAME_COLLISION)
+            break;
     }
 
     /* We failed to allocate a letter */
@@ -1077,7 +1159,7 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
     WCHAR Letter;
     GUID StableGuid;
     HANDLE LinkHandle;
-    ULONG SymLinkCount, i;
+    ULONG SymLinkCount, i, NumberChars;
     PLIST_ENTRY NextEntry;
     PUNICODE_STRING SymLinks;
     NTSTATUS Status, IntStatus, LinkStatus;
@@ -1089,7 +1171,7 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
     WCHAR CSymLinkBuffer[RTL_NUMBER_OF(Cunc)], LinkTargetBuffer[MAX_PATH];
     UNICODE_STRING TargetDeviceName, SuggestedLinkName, DeviceName, VolumeName, DriveLetter, LinkTarget, CSymLink;
     BOOLEAN HasGuid, DriveLetterAllowed, IsFT, UseOnlyIfThereAreNoOtherLinks;
-    BOOLEAN IsDrvLetter, IsOff, IsVolumeName, SetOnline;
+    BOOLEAN IsDrvLetter, IsDrvNumber, IsOff, IsVolumeName, SetOnline;
 
     /* New device = new structure to represent it */
     DeviceInformation = AllocatePool(sizeof(DEVICE_INFORMATION));
@@ -1322,6 +1404,7 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
     SavedLinkInformation = RemoveSavedLinks(DeviceExtension, UniqueId);
 
     IsDrvLetter = FALSE;
+    IsDrvNumber = FALSE;
     IsOff = FALSE;
     IsVolumeName = FALSE;
     /* For all the symlinks */
@@ -1351,6 +1434,10 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
             {
                 IsDrvLetter = TRUE;
             }
+        }
+        else if (MountMgrIsDriveNumber(&(SymLinks[i]), &NumberChars))
+        {
+            IsDrvNumber = TRUE;
         }
 
         /* Recreate the symlink to our device */
@@ -1458,7 +1545,7 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
     }
 
     /* If we found a drive letter, then, ignore the suggested one */
-    if (IsDrvLetter)
+    if (IsDrvLetter || IsDrvNumber)
     {
         DeviceInformation->SuggestedDriveLetter = 0;
     }
@@ -1528,7 +1615,8 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
     /* If automount is enabled or the device was already mounted, send now
      * the online notification if needed; otherwise, defer its posting */
     if (MountMgrAutoMountAllowed(DeviceExtension, DeviceInformation->Removable) ||
-        IsDrvLetter)
+        IsDrvLetter ||
+        IsDrvNumber)
         SetOnline = !DeviceInformation->SkipNotifications;
     else
         SetOnline = FALSE;

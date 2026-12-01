@@ -123,9 +123,7 @@ help_main(
     _In_ PWSTR *argv)
 {
     PCOMMAND cmdptr;
-    PCOMMAND cmdptr1 = NULL;
-    PCOMMAND cmdptr2 = NULL;
-    PCOMMAND cmdptr3 = NULL;
+    BOOL bAmbiguous;
 
     if (argc == 1)
     {
@@ -133,47 +131,12 @@ help_main(
         return EXIT_SUCCESS;
     }
 
-    /* Scan internal command table */
-    for (cmdptr = cmds; cmdptr->cmd1; cmdptr++)
+    cmdptr = ResolveCommand(argc - 1, &argv[1], &bAmbiguous, NULL);
+    if (cmdptr == NULL || bAmbiguous)
     {
-        if ((cmdptr1 == NULL) &&
-            (cmdptr->cmd1 != NULL && _wcsicmp(argv[1], cmdptr->cmd1) == 0))
-        {
-            cmdptr1 = cmdptr;
-        }
-
-        if ((cmdptr2 == NULL) &&
-            (argc >= 3) &&
-            (cmdptr->cmd1 != NULL && _wcsicmp(argv[1], cmdptr->cmd1) == 0) &&
-            (cmdptr->cmd2 != NULL && _wcsicmp(argv[2], cmdptr->cmd2) == 0))
-        {
-            cmdptr2 = cmdptr;
-        }
-
-        if ((cmdptr3 == NULL) &&
-            (argc >= 4) &&
-            (cmdptr->cmd1 != NULL && _wcsicmp(argv[1], cmdptr->cmd1) == 0) &&
-            (cmdptr->cmd2 != NULL && _wcsicmp(argv[2], cmdptr->cmd2) == 0) &&
-            (cmdptr->cmd3 != NULL && _wcsicmp(argv[3], cmdptr->cmd3) == 0))
-        {
-            cmdptr3 = cmdptr;
-        }
+        HelpCommandList();
+        return EXIT_SUCCESS;
     }
 
-    if (cmdptr3 != NULL)
-    {
-        return HelpCommand(cmdptr3);
-    }
-    else if (cmdptr2 != NULL)
-    {
-        return HelpCommand(cmdptr2);
-    }
-    else if (cmdptr1 != NULL)
-    {
-        return HelpCommand(cmdptr1);
-    }
-
-    HelpCommandList();
-
-    return EXIT_SUCCESS;
+    return HelpCommand(cmdptr);
 }

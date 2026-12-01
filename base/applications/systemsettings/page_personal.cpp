@@ -367,7 +367,41 @@ SetAccentColor(UINT index)
         return;
     RegSetValueExW(key, L"AccentPalette", 0, REG_BINARY, palette, sizeof(palette));
     RegCloseKey(key);
+
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", 0,
+                        NULL, 0, KEY_SET_VALUE | KEY_QUERY_VALUE, NULL, &key, NULL) == ERROR_SUCCESS)
+    {
+        const BYTE *active = &palette[3 * 4];
+        const BYTE *inactive = &palette[7 * 4];
+        DWORD activeAlpha = 0xFF000000u, inactiveAlpha = 0xFF000000u;
+        DWORD existing, size = sizeof(existing), type;
+
+        if (RegQueryValueExW(key, L"AccentColor", NULL, &type,
+                             (BYTE *)&existing, &size) == ERROR_SUCCESS &&
+            type == REG_DWORD && size == sizeof(existing))
+            activeAlpha = existing & 0xFF000000u;
+        size = sizeof(existing);
+        if (RegQueryValueExW(key, L"AccentColorInactive", NULL, &type,
+                             (BYTE *)&existing, &size) == ERROR_SUCCESS &&
+            type == REG_DWORD && size == sizeof(existing))
+            inactiveAlpha = existing & 0xFF000000u;
+        DWORD accent = activeAlpha | ((DWORD)active[2] << 16) |
+                       ((DWORD)active[1] << 8) | active[0];
+        DWORD inactiveAccent = inactiveAlpha | ((DWORD)inactive[2] << 16) |
+                               ((DWORD)inactive[1] << 8) | inactive[0];
+        DWORD colorization = 0xC4000000u | ((DWORD)active[0] << 16) |
+                             ((DWORD)active[1] << 8) | active[2];
+
+        RegSetValueExW(key, L"AccentColor", 0, REG_DWORD,
+                       (const BYTE *)&accent, sizeof(accent));
+        RegSetValueExW(key, L"AccentColorInactive", 0, REG_DWORD,
+                       (const BYTE *)&inactiveAccent, sizeof(inactiveAccent));
+        RegSetValueExW(key, L"ColorizationColor", 0, REG_DWORD,
+                       (const BYTE *)&colorization, sizeof(colorization));
+        RegCloseKey(key);
+    }
     BroadcastSetting(L"ImmersiveColorSet");
+    NotifyCompositor();
 }
 
 static int

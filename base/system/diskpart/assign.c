@@ -58,6 +58,19 @@ assign_main(
                 return EXIT_SUCCESS; 
             }
         }
+        else if (_wcsicmp(argv[i], L"letter") == 0)
+        {
+            if ((i + 1 < argc) && (wcslen(argv[i + 1]) == 1))
+            {
+                DriveLetter = towupper(*argv[++i]);
+                nExclusive++;
+            }
+            else
+            {
+                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
+                return EXIT_SUCCESS;
+            }
+        }
         else if (HasPrefix(argv[i], L"mount=", &pszSuffix))
         {
             DPRINT("Mount\n", pszSuffix);

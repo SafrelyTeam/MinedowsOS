@@ -6,11 +6,9 @@
 set(EMU_AMD64_MODULES
     advapi32
     kernel32
-    kernel32_vista
     kernelbase
     msvcrt
     ntdll
-    ntdll_vista
     rpcrt4
     sechost
     ucrtbase)

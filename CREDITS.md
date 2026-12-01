@@ -1,8 +1,14 @@
 # Credits
 
+## MinedowsOS
+
+MinedowsOS is avalible thanks to the work LiberNT and of:
+
+- KRR1751 (Minedows krr) (minedowskrr@gmail.com)
+
 ## LiberNT
 
-LiberNT is available thanks to the work of:
+MinedowsOS is a modified version of LiberNT, and the code it inherits is the work of the LiberNT contributors. LiberNT is available thanks to the work of:
 
 - Ahmed ARIF (arif.ing@outlook.com)
 - Alula (git@alula.me)
@@ -123,6 +129,6 @@ ReactOS graphic design from:
 
 ## Copyright
 
-Copyright in LiberNT stays with the people who wrote it. The changes made in LiberNT since March 2026 are Copyright © 2026 the LiberNT contributors. Code inherited from ReactOS remains Copyright © its ReactOS authors, and third-party components keep the notices of their authors. Each file states its own copyright holders and licence in its header.
+Copyright in MinedowsOS stays with the people who wrote it. The changes made in MinedowsOS since October 2026 are Copyright © 2026 the Safrely-production contributors. Code inherited from LiberNT and ReactOS remains Copyright © its LiberNT and ReactOS authors, and third-party components keep the notices of their authors. Each file states its own copyright holders and licence in its header.
 
 No copyright or licence notice inherited from ReactOS or from a third party is removed or changed. The licence texts are in [COPYING](COPYING) (GPL 3.0), [COPYING2](COPYING2) (GPL 2.0), [COPYING.LIB](COPYING.LIB) (LGPL 2.1), [COPYING3.LIB](COPYING3.LIB) (LGPL 3.0) and [COPYING.ARM](COPYING.ARM) (BSD). Third-party components are listed in [media/doc/3rd Party Files.txt](media/doc/3rd%20Party%20Files.txt) and [media/doc/WINESYNC.txt](media/doc/WINESYNC.txt).

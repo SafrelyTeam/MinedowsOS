@@ -537,7 +537,8 @@ BOOL __stdcall PagePrompt(PCON_PAGER Pager, DWORD Done, DWORD Total)
     {
         ConInKey(&ir);
     }
-    while ((ir.Event.KeyEvent.wVirtualKeyCode == VK_SHIFT) ||
+    while (ir.EventType != KEY_EVENT ||
+           (ir.Event.KeyEvent.wVirtualKeyCode == VK_SHIFT) ||
            (ir.Event.KeyEvent.wVirtualKeyCode == VK_MENU) ||
            (ir.Event.KeyEvent.wVirtualKeyCode == VK_CONTROL));
 

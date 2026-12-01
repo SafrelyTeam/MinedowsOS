@@ -729,6 +729,8 @@ ExpInitSystemPhase0(VOID)
     /* Initialize the lookaside lists and locks */
     ExpInitLookasideLists();
 
+    ExpInitializeWorkQueues();
+
     /* Initialize the Firmware Table resource and listhead */
     InitializeListHead(&ExpFirmwareTableProviderListHead);
     ExInitializeResourceLite(&ExpFirmwareTableResource);
@@ -1131,6 +1133,8 @@ ExpInitializeExecutive(IN ULONG Cpu,
     {
         /* Upcase it for comparison and check if we're in performance mode */
         _strupr(CommandLine);
+        if (strstr(CommandLine, "NOBSOD") != NULL)
+            KeNoBugCheckStop = TRUE;
         PerfMem = strstr(CommandLine, "PERFMEM");
         if (PerfMem)
         {
@@ -1242,7 +1246,7 @@ ExpInitializeExecutive(IN ULONG Cpu,
     ExpLoadBootSymbols(LoaderBlock);
 
     /* Check if we should break after symbol load */
-    if (KdBreakAfterSymbolLoad)
+    if (KdBreakAfterSymbolLoad && !KdDebuggerNotPresent)
         DbgBreakPointWithStatus(DBG_STATUS_CONTROL_C);
 
     /* Check if this loader is compatible with NT 5.2 */
@@ -1514,6 +1518,7 @@ Phase1InitializationDiscard(IN PVOID Context)
     LARGE_INTEGER SystemBootTime, UniversalBootTime, OldTime, Timeout;
     BOOLEAN NoGuiBoot, ResetBias = FALSE, AlternateShell = FALSE;
     BOOLEAN LoaderTimeAvailable = FALSE, TimeAvailable = FALSE;
+    BOOLEAN BootLogEnabled = FALSE;
     PLDR_DATA_TABLE_ENTRY NtosEntry;
     PMESSAGE_RESOURCE_ENTRY MsgEntry;
     PCHAR CommandLine, Y2KHackRequired, SafeBoot, Environment;
@@ -1596,7 +1601,20 @@ Phase1InitializationDiscard(IN PVOID Context)
     /* Check for Y2K hack */
     Y2KHackRequired = CommandLine ? strstr(CommandLine, "YEAR") : NULL;
     if (Y2KHackRequired) Y2KHackRequired = strstr(Y2KHackRequired, "=");
-    if (Y2KHackRequired) YearHack = atol(Y2KHackRequired + 1);
+    if (Y2KHackRequired)
+    {
+        YearHack = atol(Y2KHackRequired + 1);
+        if (YearHack < 1601)
+        {
+            DPRINT1("YEAR=%ld is below the epoch; using 1601\n", YearHack);
+            YearHack = 1601;
+        }
+        else if (YearHack > 5253)
+        {
+            DPRINT1("YEAR=%ld exceeds the supported maximum; using 5253\n", YearHack);
+            YearHack = 5253;
+        }
+    }
 
     /*
      * Firmware that has no battery-backed clock reports a time at or near the
@@ -1882,7 +1900,8 @@ Phase1InitializationDiscard(IN PVOID Context)
             }
 
             /* Setup boot logging */
-            //IopInitializeBootLogging(LoaderBlock, InitBuffer->BootlogHeader);
+            BootLogEnabled = TRUE;
+            IopInitBootLog(TRUE);
         }
     }
 
@@ -2050,6 +2069,13 @@ Phase1InitializationDiscard(IN PVOID Context)
     /* Launch initial process */
     ProcessInfo = &InitBuffer->ProcessInfo;
     ExpLoadInitialProcess(InitBuffer, &ProcessParameters, &Environment);
+
+    /* Flush the boot log to a file now that the system is fully initialized */
+    if (BootLogEnabled)
+    {
+        IopStopBootLog();
+        IopSaveBootLogToFile();
+    }
 
     /* Wait 5 seconds for initial process to initialize */
     Timeout.QuadPart = Int32x32To64(5, -10000000);

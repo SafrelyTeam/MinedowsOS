@@ -7,7 +7,7 @@
 
 #define WIN32_NO_STATUS
 #include <windows.h>
-#include <winhttp.h>
+
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <sddl.h>
@@ -838,61 +838,12 @@ static BOOL BuildOptionalBody(_In_ const DIAGDATA_BUFFER *Required, _Out_ PDIAGD
 
 static DWORD SendBody(_In_reads_bytes_(Length) const void *Data, _In_ DWORD Length, _Out_ PDWORD StatusCode, _Out_ PDWORD RetryAfterMs)
 {
-    URL_COMPONENTS Url;
-    WCHAR Host[DIAGDATA_TEXT_LENGTH];
-    WCHAR Path[DIAGDATA_URL_LENGTH];
-    WCHAR RetryAfter[64];
-    HINTERNET Session = NULL;
-    HINTERNET Connection = NULL;
-    HINTERNET Request = NULL;
-    DWORD Size = sizeof(*StatusCode);
-    DWORD RetrySize = sizeof(RetryAfter);
-    DWORD Seconds;
-    DWORD Error = NO_ERROR;
+    UNREFERENCED_PARAMETER(Data);
+    UNREFERENCED_PARAMETER(Length);
 
     *StatusCode = 0;
     *RetryAfterMs = 0;
-    ZeroMemory(&Url, sizeof(Url));
-    Url.dwStructSize = sizeof(Url);
-    Url.lpszHostName = Host;
-    Url.dwHostNameLength = ARRAYSIZE(Host);
-    Url.lpszUrlPath = Path;
-    Url.dwUrlPathLength = ARRAYSIZE(Path);
-    if (!WinHttpCrackUrl(DiagDataState.Endpoint, 0, 0, &Url))
-        return GetLastError();
-
-    Session = WinHttpOpen(DIAGDATA_AGENT, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (Session == NULL)
-        return GetLastError();
-    WinHttpSetTimeouts(Session, DIAGDATA_HTTP_TIMEOUT_MS, DIAGDATA_HTTP_TIMEOUT_MS, DIAGDATA_HTTP_TIMEOUT_MS, DIAGDATA_HTTP_TIMEOUT_MS);
-
-    Connection = WinHttpConnect(Session, Host, Url.nPort, 0);
-    if (Connection != NULL)
-    {
-        Request = WinHttpOpenRequest(Connection, L"POST", Path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                     Url.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
-    }
-    if (Request == NULL ||
-        !WinHttpSendRequest(Request, L"Content-Type: application/json\r\n", (DWORD)-1, (LPVOID)Data, Length, Length, 0) ||
-        !WinHttpReceiveResponse(Request, NULL) ||
-        !WinHttpQueryHeaders(Request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                             StatusCode, &Size, WINHTTP_NO_HEADER_INDEX))
-    {
-        Error = GetLastError();
-    }
-    else if (WinHttpQueryHeaders(Request, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_HEADER_NAME_BY_INDEX, RetryAfter, &RetrySize, WINHTTP_NO_HEADER_INDEX))
-    {
-        Seconds = (DWORD)wcstoul(RetryAfter, NULL, 10);
-        if (Seconds != 0)
-            *RetryAfterMs = min(Seconds * 1000, DIAGDATA_RETRY_CAP_MS);
-    }
-
-    if (Request != NULL)
-        WinHttpCloseHandle(Request);
-    if (Connection != NULL)
-        WinHttpCloseHandle(Connection);
-    WinHttpCloseHandle(Session);
-    return Error;
+    return ERROR_ACCESS_DISABLED_BY_POLICY;
 }
 
 static BOOL SendSucceeded(_In_ DWORD Error, _In_ DWORD StatusCode)
@@ -1080,121 +1031,9 @@ static VOID WaitForDevices(VOID)
 
 static VOID SpoolDrain(_In_opt_ const DIAGDATA_BUFFER *Required, _In_opt_ PCWSTR CurrentName, _In_opt_ const DIAGDATA_PROGRESS *CrashProgress)
 {
-    WCHAR SpoolPath[MAX_PATH];
-    WCHAR FilePath[MAX_PATH];
-    PWSTR Names[128];
-    DIAGDATA_BUFFER Optional = {0};
-    DIAGDATA_PROGRESS OptionalProgress = {0};
-    HANDLE File;
-    LARGE_INTEGER FileSize;
-    ULONGLONG TotalBytes;
-    PVOID Body;
-    const void *Data;
-    DWORD Length;
-    DWORD Status;
-    DWORD RetryAfter;
-    DWORD Error;
-    DWORD Read;
-    ULONG Count;
-    ULONG Index;
-    DWORD Tries;
-    BOOL HaveOptional;
-    BOOL SentOptional;
-
-    if (!SpoolDirectory(SpoolPath, ARRAYSIZE(SpoolPath)))
-        return;
-    Count = SpoolList(SpoolPath, Names, ARRAYSIZE(Names), &TotalBytes);
-    for (Index = 0; Index < Count; Index++)
-    {
-        if (WaitForSingleObject(StopEvent, 0) != WAIT_TIMEOUT)
-            break;
-        if (FAILED(StringCchPrintfW(FilePath, ARRAYSIZE(FilePath), L"%s\\%s", SpoolPath, Names[Index])))
-            continue;
-
-        Body = NULL;
-        HaveOptional = FALSE;
-        SentOptional = FALSE;
-        Data = NULL;
-        Length = 0;
-
-        if (Required != NULL && CurrentName != NULL && wcscmp(Names[Index], CurrentName) == 0)
-        {
-            if (DiagDataLevel() >= DIAGDATA_OPTIONAL_LEVEL)
-            {
-                OptionalProgress = *CrashProgress;
-                HaveOptional = BuildOptionalBody(Required, &Optional, &OptionalProgress);
-            }
-            if (HaveOptional)
-            {
-                Data = Optional.Data;
-                Length = (DWORD)Optional.Length;
-                SentOptional = TRUE;
-            }
-            else
-            {
-                Data = Required->Data;
-                Length = (DWORD)Required->Length;
-            }
-        }
-        else
-        {
-            File = CreateFileW(FilePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-            if (File == INVALID_HANDLE_VALUE)
-                continue;
-            if (!GetFileSizeEx(File, &FileSize) || FileSize.QuadPart == 0 || FileSize.QuadPart > DIAGDATA_SPOOL_MAX_BYTES)
-            {
-                CloseHandle(File);
-                DeleteFileW(FilePath);
-                continue;
-            }
-            Body = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)FileSize.QuadPart);
-            if (Body == NULL || !ReadFile(File, Body, (DWORD)FileSize.QuadPart, &Read, NULL) || Read != FileSize.QuadPart)
-            {
-                CloseHandle(File);
-                if (Body != NULL)
-                    HeapFree(GetProcessHeap(), 0, Body);
-                continue;
-            }
-            CloseHandle(File);
-            Data = Body;
-            Length = Read;
-        }
-
-        Tries = 1;
-        Error = SendBody(Data, Length, &Status, &RetryAfter);
-        while (Tries < DIAGDATA_SEND_TRIES && !SendSucceeded(Error, Status) && !SendPermanentDrop(Error, Status))
-        {
-            if (WaitForSingleObject(StopEvent, DIAGDATA_SEND_WAIT_MS) != WAIT_TIMEOUT)
-                break;
-            Error = SendBody(Data, Length, &Status, &RetryAfter);
-            Tries++;
-        }
-        DPRINT1("DIAGDATA: drain %S tries %lu error %lu status %lu optional %d\n", Names[Index], Tries, Error, Status, SentOptional);
-        if (HaveOptional && Optional.Data != NULL)
-            HeapFree(GetProcessHeap(), 0, Optional.Data);
-        if (Body != NULL)
-            HeapFree(GetProcessHeap(), 0, Body);
-
-        if (SendSucceeded(Error, Status))
-        {
-            DeleteFileW(FilePath);
-            if (SentOptional)
-            {
-                SaveProgress(&OptionalProgress);
-                DiagDataState.Reported = OptionalProgress;
-            }
-        }
-        else if (SendPermanentDrop(Error, Status))
-        {
-            DeleteFileW(FilePath);
-        }
-        else
-        {
-            break;
-        }
-    }
-    for (Index = 0; Index < Count; Index++)
-        HeapFree(GetProcessHeap(), 0, Names[Index]);
+    UNREFERENCED_PARAMETER(Required);
+    UNREFERENCED_PARAMETER(CurrentName);
+    UNREFERENCED_PARAMETER(CrashProgress);
 }
 
 static DWORD WINAPI ReportThread(_In_ LPVOID Parameter)
@@ -1217,11 +1056,8 @@ static DWORD WINAPI ReportThread(_In_ LPVOID Parameter)
 
     if (SpoolWrite(Buffer.Data, (DWORD)Buffer.Length, Name, ARRAYSIZE(Name)))
     {
-        if (DiagDataLevel() < DIAGDATA_OPTIONAL_LEVEL)
-            Progress.SystemEvent = NewestSystemRecord(Progress.SystemEvent);
         SaveProgress(&Progress);
         DiagDataState.Reported = Progress;
-        SpoolDrain(&Buffer, Name, &Progress);
     }
     HeapFree(GetProcessHeap(), 0, Buffer.Data);
     return 0;
@@ -1288,8 +1124,7 @@ static VOID WINAPI ServiceMain(_In_ DWORD ArgumentCount, _In_reads_(ArgumentCoun
     LoadProgress();
     OpenSession();
     ReadText(DiagDataKey, NULL, L"Channel", DiagDataState.Channel, ARRAYSIZE(DiagDataState.Channel));
-    if (!ReadText(DiagDataKey, NULL, L"Endpoint", DiagDataState.Endpoint, ARRAYSIZE(DiagDataState.Endpoint)))
-        lstrcpynW(DiagDataState.Endpoint, DIAGDATA_ENDPOINT, ARRAYSIZE(DiagDataState.Endpoint));
+    DiagDataState.Endpoint[0] = UNICODE_NULL;
 
     DPRINT("DIAGDATA: previous shutdown %s\n", DiagDataState.PreviousShutdown);
     UpdateServiceStatus(SERVICE_RUNNING);

@@ -91,8 +91,10 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/welcome_config/)
 endif()
 
 # freeldr.ini (FREELDR_BOOTCD_INI is prepared by boot/boot_images.cmake)
-set(_boot_media_freeldr_ini "${FREELDR_BOOTCD_INI}")
-add_cd_file(FILE ${_boot_media_freeldr_ini} DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd livecd)
+if(FREELDR_HAS_BIOS_BOOT OR NOT BOOTLOADER_UEFI)
+    set(_boot_media_freeldr_ini "${FREELDR_BOOTCD_INI}")
+    add_cd_file(FILE ${_boot_media_freeldr_ini} DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd livecd)
+endif()
 
 # Unattend
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf DESTINATION reactos NO_CAB FOR bootcd)

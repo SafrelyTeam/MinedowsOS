@@ -269,11 +269,11 @@ endif()
 set(ISO_SORT_FILE_DATA "\
 ${CMAKE_CURRENT_BINARY_DIR}/empty/boot.catalog 4
 ")
-if(FREELDR_HAS_BIOS_BOOT)
-    string(APPEND ISO_SORT_FILE_DATA "${_isoboot_file} 3\n${_isobtrt_file} 2\n")
-endif()
 if(DEFINED EFI_PLATFORM_ID)
-    string(APPEND ISO_SORT_FILE_DATA "${_efisys_file} 1\n")
+    string(APPEND ISO_SORT_FILE_DATA "${_efisys_file} 3\n")
+endif()
+if(FREELDR_HAS_BIOS_BOOT)
+    string(APPEND ISO_SORT_FILE_DATA "${_isoboot_file} 2\n${_isobtrt_file} 1\n")
 endif()
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/bootfiles.sort ${ISO_SORT_FILE_DATA})
 
@@ -294,21 +294,19 @@ set(ISO_BOOT_FILES_OPTIONS
 ## "El Torito" ISO boot options
 # ISO_BOOT_OPTIONS
 
-# BIOS-based PC boot entry (x86/x64 only)
-if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
-    set(ISO_BOOT_OPTIONS
-        -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4)
-endif()
-
-# EFI boot entry
+# EFI boot entry (primary when UEFI is supported)
 if(DEFINED EFI_PLATFORM_ID)
-    set(ISO_BOOT_EFI_OPTIONS
+    set(ISO_BOOT_OPTIONS
         -eltorito-platform efi -eltorito-boot loader/efisys.bin -no-emul-boot)
 
-    if(DEFINED ISO_BOOT_OPTIONS)
-        list(APPEND ISO_BOOT_OPTIONS -eltorito-alt-boot)
+    if(FREELDR_HAS_BIOS_BOOT)
+        list(APPEND ISO_BOOT_OPTIONS
+            -eltorito-alt-boot
+            -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4)
     endif()
-    list(APPEND ISO_BOOT_OPTIONS ${ISO_BOOT_EFI_OPTIONS})
+elseif(FREELDR_HAS_BIOS_BOOT)
+    set(ISO_BOOT_OPTIONS
+        -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4)
 endif()
 
 set(ISOHYBRID_DEPENDS)
@@ -742,8 +740,11 @@ math(EXPR _preinstall_system_partition_sectors "${_preinstall_system_partition_s
 # their removable-media loader in the FAT boot partition.
 set(_preinstall_boot_partition_options)
 set(_preinstall_boot_partition_fs fat)
-set(_preinstall_boot_partition_files
-    -add ${FREELDR_PREINSTALL_INI} freeldr.ini)
+set(_preinstall_boot_partition_files)
+if(FREELDR_HAS_BIOS_BOOT OR NOT BOOTLOADER_UEFI)
+    list(APPEND _preinstall_boot_partition_files
+        -add ${FREELDR_PREINSTALL_INI} freeldr.ini)
+endif()
 set(_preinstall_rpi_firmware)
 set(_preinstall_rpi_overlays)
 if(NOT SPACEMIT_K1_SUPPORT AND NOT STARFIVE_JH7110_SUPPORT AND NOT FREELDR_HAS_OFW_BOOT)

@@ -1276,9 +1276,15 @@ IopStopBootLog(
 );
 
 VOID
-IopBootLog(
+IopBootLogMessage(
+    IN PCWSTR Message
+);
+
+VOID
+IopBootLogDriverEvent(
+    IN PCWSTR Event,
     IN PUNICODE_STRING DriverName,
-    IN BOOLEAN Success
+    IN NTSTATUS Status
 );
 
 VOID

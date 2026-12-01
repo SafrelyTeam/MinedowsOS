@@ -7,8 +7,670 @@
  */
 
 #include "uxthemep.h"
+#include <winreg.h>
 #include <reactos/dwmframe.h>
 #include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#define UX_DEBUG_INTERVAL_MS 1000
+#define UX_DEBUG_MAX_LINES 32
+
+static DWORD g_uxDebugLastTick;
+static DWORD g_uxDebugSuppressed;
+static DWORD g_uxDebugWindowTick;
+static DWORD g_uxDebugWindowLines;
+static char g_uxDebugLastMessage[1024];
+
+static const WCHAR UxLoggingKey[] = L"Software\\Microsoft\\Windows\\DWM";
+static const WCHAR UxLoggingValue[] = L"DwmLoggingEnabled";
+static DWORD g_uxLoggingTick;
+static BOOL g_uxLoggingEnabled;
+static BOOL g_uxLoggingChecked;
+
+static BOOL
+UxReadLoggingSwitch(void)
+{
+    HKEY Key;
+    DWORD Value;
+    DWORD Size;
+    DWORD Type;
+    LONG Error;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, UxLoggingKey, 0,
+                          KEY_QUERY_VALUE | KEY_WOW64_64KEY, &Key);
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+    Size = sizeof(Value);
+    Error = RegQueryValueExW(Key, UxLoggingValue, NULL, &Type,
+                             (BYTE *)&Value, &Size);
+    RegCloseKey(Key);
+    if (Error != ERROR_SUCCESS || Type != REG_DWORD || Size != sizeof(Value))
+        return FALSE;
+    return Value != 0;
+}
+
+static BOOL
+UxLoggingEnabled(void)
+{
+    DWORD Now = GetTickCount();
+
+    if (!g_uxLoggingChecked || Now - g_uxLoggingTick >= 1000)
+    {
+        g_uxLoggingEnabled = UxReadLoggingSwitch();
+        g_uxLoggingTick = Now;
+        g_uxLoggingChecked = TRUE;
+    }
+    return g_uxLoggingEnabled;
+}
+
+static HANDLE
+UxOpenDebugLog(void)
+{
+    WCHAR Directory[MAX_PATH], Path[MAX_PATH];
+    DWORD DirectoryLength, PathLength;
+
+    DirectoryLength = ExpandEnvironmentStringsW(L"%windir%\\TEMP", Directory,
+                                                sizeof(Directory) / sizeof(Directory[0]));
+    if (DirectoryLength == 0 ||
+        DirectoryLength > sizeof(Directory) / sizeof(Directory[0]))
+        return INVALID_HANDLE_VALUE;
+    PathLength = ExpandEnvironmentStringsW(L"%windir%\\TEMP\\dwm-debug.log", Path,
+                                           sizeof(Path) / sizeof(Path[0]));
+    if (PathLength == 0 ||
+        PathLength > sizeof(Path) / sizeof(Path[0]))
+        return INVALID_HANDLE_VALUE;
+    CreateDirectoryW(Directory, NULL);
+    return CreateFileW(Path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+static void
+UxDebugWrite(const char *Message, DWORD Length)
+{
+    DWORD Written;
+    HANDLE File;
+
+    File = UxOpenDebugLog();
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    WriteFile(File, Message, Length, &Written, NULL);
+    CloseHandle(File);
+}
+
+static void
+UxDebugLog(const char *Format, ...)
+{
+    if (!UxLoggingEnabled())
+        return;
+
+    va_list Arguments;
+    char Buffer[1024];
+    char Summary[80];
+    DWORD Now;
+    int Length;
+    int SummaryLength;
+    UINT Index;
+
+    va_start(Arguments, Format);
+    Length = _vsnprintf(Buffer, sizeof(Buffer) - 3, Format, Arguments);
+    va_end(Arguments);
+    if (Length < 0)
+        Length = (int)sizeof(Buffer) - 3;
+    Buffer[Length] = '\0';
+
+    Now = GetTickCount();
+    if (strcmp(Buffer, g_uxDebugLastMessage) == 0 &&
+        Now - g_uxDebugLastTick < UX_DEBUG_INTERVAL_MS)
+    {
+        g_uxDebugSuppressed++;
+        return;
+    }
+    if (Now - g_uxDebugWindowTick >= UX_DEBUG_INTERVAL_MS)
+    {
+        g_uxDebugWindowTick = Now;
+        g_uxDebugWindowLines = 0;
+    }
+    if (g_uxDebugWindowLines >= UX_DEBUG_MAX_LINES)
+    {
+        g_uxDebugSuppressed++;
+        return;
+    }
+    g_uxDebugWindowLines++;
+    if (g_uxDebugSuppressed != 0)
+    {
+        SummaryLength = _snprintf(Summary, sizeof(Summary) - 3,
+                                  "uxtheme: suppressed %u repeated debug lines",
+                                  g_uxDebugSuppressed);
+        if (SummaryLength > 0)
+        {
+            Summary[SummaryLength++] = '\r';
+            Summary[SummaryLength++] = '\n';
+            Summary[SummaryLength] = '\0';
+            UxDebugWrite(Summary, (DWORD)SummaryLength);
+        }
+        g_uxDebugSuppressed = 0;
+    }
+
+    for (Index = 0; Index < (UINT)Length && Index < sizeof(g_uxDebugLastMessage) - 1; ++Index)
+        g_uxDebugLastMessage[Index] = Buffer[Index];
+    g_uxDebugLastMessage[Index] = '\0';
+    g_uxDebugLastTick = Now;
+
+    Buffer[Length++] = '\r';
+    Buffer[Length++] = '\n';
+    Buffer[Length] = '\0';
+    UxDebugWrite(Buffer, (DWORD)Length);
+}
+
+#ifndef TMT_DISKSTREAM
+#define TMT_DISKSTREAM 213
+#endif
+#ifndef TMT_ATLASRECT
+#define TMT_ATLASRECT 8002
+#endif
+#ifndef SBP_SIZEBOXBKGND
+#define SBP_SIZEBOXBKGND 11
+#endif
+
+static const WCHAR DwmSettingsKey[] = L"Software\\Microsoft\\Windows\\DWM";
+static const WCHAR ThemesPersonalizeKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+
+static const BYTE DefaultAccentPalette[32] =
+{
+    0x99, 0xEB, 0xFF, 0x00, 0x4C, 0xC2, 0xFF, 0x00, 0x00, 0x91, 0xF8, 0x00, 0x00, 0x78, 0xD4, 0x00,
+    0x00, 0x67, 0xC0, 0x00, 0x00, 0x3E, 0x92, 0x00, 0x00, 0x1A, 0x68, 0x00, 0xF7, 0x63, 0x0C, 0x00,
+};
+
+static void
+UxDebugName(LPCWSTR Name, char *Buffer, DWORD Bytes)
+{
+    DWORD Index;
+
+    if (Bytes == 0)
+        return;
+    for (Index = 0; Index + 1 < Bytes && Name != NULL && Name[Index] != 0; ++Index)
+        Buffer[Index] = (char)Name[Index];
+    Buffer[Index] = '\0';
+}
+
+static BOOL
+ThemeDwmReadDword(LPCWSTR Name, DWORD *Value)
+{
+    char NameA[80], KeyA[80];
+    DWORD Size = sizeof(*Value), Type;
+    HKEY Key;
+    LONG Error;
+
+    UxDebugName(Name, NameA, sizeof(NameA));
+    UxDebugName(DwmSettingsKey, KeyA, sizeof(KeyA));
+
+    Error = RegOpenKeyExW(HKEY_CURRENT_USER, DwmSettingsKey, 0,
+                          KEY_QUERY_VALUE | KEY_WOW64_64KEY, &Key);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = RegQueryValueExW(Key, Name, NULL, &Type, (BYTE *)Value, &Size);
+        RegCloseKey(Key);
+        if (Error == ERROR_SUCCESS && Type == REG_DWORD && Size == sizeof(*Value))
+        {
+            UxDebugLog("ThemeDwmReadDword: name=%s key=HKCU\\%s source=HKCU value=%u (0x%08lx)",
+                       NameA, KeyA, *Value, (unsigned long)*Value);
+            return TRUE;
+        }
+        if (Error == ERROR_SUCCESS)
+            UxDebugLog("ThemeDwmReadDword: name=%s key=HKCU\\%s source=HKCU bad-type=%lu size=%lu",
+                       NameA, KeyA, Type, Size);
+        else
+            UxDebugLog("ThemeDwmReadDword: name=%s key=HKCU\\%s source=HKCU missing lastError=%lu",
+                       NameA, KeyA, Error);
+    }
+    else
+        UxDebugLog("ThemeDwmReadDword: name=%s key=HKCU\\%s source=HKCU open-failed lastError=%lu",
+                   NameA, KeyA, Error);
+
+    Size = sizeof(*Value);
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, DwmSettingsKey, 0,
+                          KEY_QUERY_VALUE | KEY_WOW64_64KEY, &Key);
+    if (Error != ERROR_SUCCESS)
+    {
+        UxDebugLog("ThemeDwmReadDword: name=%s key=HKLM\\%s source=HKLM missing lastError=%lu",
+                   NameA, KeyA, Error);
+        return FALSE;
+    }
+    Error = RegQueryValueExW(Key, Name, NULL, &Type, (BYTE *)Value, &Size);
+    RegCloseKey(Key);
+    if (Error != ERROR_SUCCESS)
+    {
+        UxDebugLog("ThemeDwmReadDword: name=%s key=HKLM\\%s source=HKLM missing lastError=%lu",
+                   NameA, KeyA, Error);
+        return FALSE;
+    }
+    if (Type != REG_DWORD || Size != sizeof(*Value))
+    {
+        UxDebugLog("ThemeDwmReadDword: name=%s key=HKLM\\%s source=HKLM bad-type=%lu size=%lu",
+                   NameA, KeyA, Type, Size);
+        return FALSE;
+    }
+    UxDebugLog("ThemeDwmReadDword: name=%s key=HKLM\\%s source=HKLM value=%u (0x%08lx)",
+               NameA, KeyA, *Value, (unsigned long)*Value);
+    return TRUE;
+}
+
+static BOOL
+ThemeDwmModernBordersEnabled(HWND hWnd)
+{
+    DWORD Value = 0;
+    BOOL Set = ThemeDwmReadDword(L"DisableModernBorders", &Value);
+    BOOL Enabled = Set && Value != 0;
+
+    UxDebugLog("ThemeDwmModernBorders: set=%d value=%u enabled=%d",
+               Set, Value, Enabled);
+    return Enabled;
+}
+
+static BOOL
+ThemeDwmTextGlowEnabled(void)
+{
+    DWORD Value = 0;
+    BOOL Set = ThemeDwmReadDword(L"TextGlowMode", &Value);
+    BOOL Enabled = Set && Value != 0;
+
+    UxDebugLog("ThemeDwmTextGlow: set=%d value=%u enabled=%d",
+               Set, Value, Enabled);
+    return Enabled;
+}
+
+static ULONG
+ThemeDwmFrameFlags(HWND hWnd)
+{
+    ULONG Flags = 0;
+
+    if ((ULONG_PTR)GetPropW(hWnd, DWM_PROP_BORDER_COLOR) == DWM_BORDER_COLOR_NONE)
+        Flags |= DWM_WINDOW_NO_BORDER_COLOR;
+    if (!ThemeDwmModernBordersEnabled(hWnd))
+        Flags |= DWM_WINDOW_NO_MODERN_BORDER;
+    return Flags;
+}
+
+static BOOL
+ThemeDwmReadTransparency(DWORD *Value)
+{
+    char KeyA[128];
+    DWORD Size = sizeof(*Value), Type;
+    HKEY Key;
+    LONG Error;
+
+    *Value = 1;
+    UxDebugName(ThemesPersonalizeKey, KeyA, sizeof(KeyA));
+    Error = RegOpenKeyExW(HKEY_CURRENT_USER, ThemesPersonalizeKey, 0, KEY_QUERY_VALUE, &Key);
+    if (Error != ERROR_SUCCESS)
+    {
+        UxDebugLog("ThemeDwmReadTransparency: key=HKCU\\%s name=EnableTransparency source=HKCU open-failed lastError=%lu value=1",
+                   KeyA, Error);
+        return FALSE;
+    }
+    Error = RegQueryValueExW(Key, L"EnableTransparency", NULL, &Type,
+                             (BYTE *)Value, &Size);
+    RegCloseKey(Key);
+    if (Error != ERROR_SUCCESS)
+    {
+        *Value = 1;
+        UxDebugLog("ThemeDwmReadTransparency: key=HKCU\\%s name=EnableTransparency source=HKCU missing lastError=%lu value=1",
+                   KeyA, Error);
+        return FALSE;
+    }
+    if (Type != REG_DWORD || Size != sizeof(*Value))
+    {
+        *Value = 1;
+        UxDebugLog("ThemeDwmReadTransparency: key=HKCU\\%s name=EnableTransparency source=HKCU bad-type=%lu size=%lu value=1",
+                   KeyA, Type, Size);
+        return FALSE;
+    }
+    UxDebugLog("ThemeDwmReadTransparency: key=HKCU\\%s name=EnableTransparency source=HKCU value=%u",
+               KeyA, *Value);
+    return TRUE;
+}
+
+static BOOL
+ThemeDwmReadPersonalizeDword(LPCWSTR Name, DWORD DefaultValue, DWORD *Value)
+{
+    char NameA[80], KeyA[128];
+    DWORD ReadValue = DefaultValue;
+    DWORD Size = sizeof(ReadValue);
+    LONG Error;
+
+    if (Value == NULL)
+        return FALSE;
+    *Value = DefaultValue;
+    UxDebugName(Name, NameA, sizeof(NameA));
+    UxDebugName(ThemesPersonalizeKey, KeyA, sizeof(KeyA));
+    Error = RegGetValueW(HKEY_CURRENT_USER, ThemesPersonalizeKey, Name,
+                         RRF_RT_REG_DWORD, NULL, &ReadValue, &Size);
+    if (Error != ERROR_SUCCESS || Size != sizeof(ReadValue))
+    {
+        UxDebugLog("ThemeDwmReadPersonalizeDword: key=HKCU\\%s name=%s source=HKCU missing lastError=%lu value=%u",
+                   KeyA, NameA, (unsigned long)Error, DefaultValue);
+        return FALSE;
+    }
+    *Value = ReadValue;
+    UxDebugLog("ThemeDwmReadPersonalizeDword: key=HKCU\\%s name=%s source=HKCU value=%u",
+               KeyA, NameA, ReadValue);
+    return TRUE;
+}
+
+static DWORD
+ThemeDwmPersonalizedCaptionValue(BOOL LightTheme)
+{
+    return LightTheme ? 0xDDF5F5F5u : 0xDD252526u;
+}
+
+static BOOL
+ThemeDwmUsePersonalizedCaption(DWORD *LightTheme)
+{
+    DWORD ColorPrevalence = 0;
+
+    if (LightTheme == NULL)
+        return FALSE;
+    *LightTheme = 0;
+    (void)ThemeDwmReadPersonalizeDword(L"ColorPrevalence", 0, &ColorPrevalence);
+    if (ColorPrevalence)
+        return FALSE;
+    return ThemeDwmReadPersonalizeDword(L"SystemUsesLightTheme", 1, LightTheme);
+}
+
+static BOOL
+ThemeDwmReadFirstDword(LPCWSTR First, LPCWSTR Second, DWORD *Value)
+{
+    if (ThemeDwmReadDword(First, Value))
+        return TRUE;
+    return Second != NULL && ThemeDwmReadDword(Second, Value);
+}
+
+static COLORREF
+ThemeDwmColorRef(DWORD Value, BOOL Abgr)
+{
+    if (Abgr)
+        return RGB(Value & 0xFFu, (Value >> 8) & 0xFFu, (Value >> 16) & 0xFFu);
+    return RGB((Value >> 16) & 0xFFu, (Value >> 8) & 0xFFu, Value & 0xFFu);
+}
+
+BOOL WINAPI
+ThemeDwmFrameColor(BOOL Active, COLORREF *Color)
+{
+    const char *Source = "syscolor";
+    DWORD Value;
+    DWORD LightTheme = 0;
+
+    if (Color == NULL)
+        return FALSE;
+    if (!IsCompositionActive())
+        return FALSE;
+    if (ThemeDwmReadFirstDword(L"OverrideGlassAccent", L"GlassOverrideAccent", &Value) &&
+        !Value)
+    {
+        UxDebugLog("ThemeDwmFrameColor: Active=%d source=override-disabled value=0x%08lx",
+                   Active, (unsigned long)Value);
+        return FALSE;
+    }
+    if (ThemeDwmUsePersonalizedCaption(&LightTheme))
+    {
+        Value = ThemeDwmPersonalizedCaptionValue(LightTheme != 0);
+        *Color = ThemeDwmColorRef(Value, FALSE);
+        Source = LightTheme ? "Personalize-light" : "Personalize-dark";
+        UxDebugLog("ThemeDwmFrameColor: Active=%d source=%s raw=0x%08lx color=0x%06lx",
+                   Active, Source, (unsigned long)Value, (unsigned long)*Color);
+        return TRUE;
+    }
+    if (ThemeDwmReadDword(Active ? L"AccentColor" : L"AccentColorInactive", &Value))
+    {
+        *Color = ThemeDwmColorRef(Value, TRUE);
+        Source = Active ? "AccentColor" : "AccentColorInactive";
+        UxDebugLog("ThemeDwmFrameColor: Active=%d source=%s raw=0x%08lx color=0x%06lx",
+                   Active, Source, (unsigned long)Value, (unsigned long)*Color);
+        return TRUE;
+    }
+    if (ThemeDwmReadDword(Active ? L"ColorizationColor" : L"ColorizationColorInactive", &Value))
+    {
+        *Color = ThemeDwmColorRef(Value, FALSE);
+        Source = Active ? "ColorizationColor" : "ColorizationColorInactive";
+        UxDebugLog("ThemeDwmFrameColor: Active=%d source=%s raw=0x%08lx color=0x%06lx",
+                   Active, Source, (unsigned long)Value, (unsigned long)*Color);
+        return TRUE;
+    }
+    {
+        BYTE Palette[32];
+        DWORD Size = sizeof(Palette);
+        const BYTE *Entry;
+        LONG Error;
+
+        Error = RegGetValueW(HKEY_CURRENT_USER,
+                             L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+                             L"AccentPalette", RRF_RT_REG_BINARY, NULL, Palette, &Size);
+        if (Error == ERROR_SUCCESS && (Size == sizeof(Palette) || Size == 28))
+        {
+            Entry = &Palette[(Active ? 3 : (Size == sizeof(Palette) ? 7 : 6)) * 4];
+            *Color = RGB(Entry[0], Entry[1], Entry[2]);
+            UxDebugLog("ThemeDwmFrameColor: Active=%d source=AccentPalette color=0x%06lx",
+                       Active, (unsigned long)*Color);
+            return TRUE;
+        }
+        if (Error != ERROR_SUCCESS)
+            UxDebugLog("ThemeDwmFrameColor: Active=%d source=AccentPalette missing lastError=%lu",
+                       Active, (unsigned long)Error);
+        else
+            UxDebugLog("ThemeDwmFrameColor: Active=%d source=AccentPalette bad-size=%lu",
+                       Active, (unsigned long)Size);
+        Entry = &DefaultAccentPalette[(Active ? 3 : 7) * 4];
+        *Color = RGB(Entry[0], Entry[1], Entry[2]);
+        UxDebugLog("ThemeDwmFrameColor: Active=%d source=default-accent-palette color=0x%06lx",
+                   Active, (unsigned long)*Color);
+        return TRUE;
+    }
+}
+
+static DWORD
+ThemeDwmFrameAlpha(BOOL Active)
+{
+    const char *Source = "default-255";
+    DWORD Transparency = 1;
+    DWORD Blur = 1;
+    DWORD Value;
+    DWORD LightTheme = 0;
+    DWORD Alpha = 255;
+    BOOL HasAlpha = FALSE;
+
+    if (!IsCompositionActive())
+        return 255;
+    if (ThemeDwmUsePersonalizedCaption(&LightTheme))
+    {
+        Value = ThemeDwmPersonalizedCaptionValue(LightTheme != 0);
+        Alpha = Value >> 24;
+        UxDebugLog("ThemeDwmFrameAlpha: Active=%d source=personalize alpha=%u light=%u",
+                   Active, Alpha, LightTheme);
+        return Alpha;
+    }
+    (void)ThemeDwmReadTransparency(&Transparency);
+    if (Transparency == 0)
+    {
+        UxDebugLog("ThemeDwmFrameAlpha: Active=%d source=transparency-disabled alpha=255 blur=%u",
+                   Active, Blur);
+        return 255;
+    }
+    ThemeDwmReadDword(L"Blur", &Blur);
+    if (ThemeDwmReadDword(Active ? L"AccentColor" : L"AccentColorInactive", &Value))
+    {
+        Alpha = Value >> 24;
+        HasAlpha = TRUE;
+        Source = Active ? "AccentColor-high" : "AccentColorInactive-high";
+        if (Alpha < 255)
+        {
+            UxDebugLog("ThemeDwmFrameAlpha: Active=%d source=%s alpha=%u blur=%u",
+                       Active, Source, Alpha, Blur);
+            return Alpha;
+        }
+    }
+    if (ThemeDwmReadDword(Active ? L"ColorizationColor" : L"ColorizationColorInactive", &Value))
+    {
+        Value >>= 24;
+        if (Value < 255)
+        {
+            Source = Active ? "ColorizationColor-high" : "ColorizationColorInactive-high";
+            Alpha = Value;
+            UxDebugLog("ThemeDwmFrameAlpha: Active=%d source=%s alpha=%u blur=%u",
+                       Active, Source, Alpha, Blur);
+            return Alpha;
+        }
+        if (!HasAlpha)
+            Alpha = Value;
+    }
+    if (!HasAlpha || Alpha == 255)
+    {
+        if (ThemeDwmReadDword(Active ? L"GlassOpacity" : L"GlassOpacityInactive", &Value))
+        {
+            Source = Active ? "GlassOpacity" : "GlassOpacityInactive";
+            if (Value != 0)
+                Alpha = Value;
+        }
+        else if (ThemeDwmReadDword(L"ColorizationOpacity", &Value))
+        {
+            Source = "ColorizationOpacity";
+            if (Value != 0)
+                Alpha = Value;
+        }
+    }
+    UxDebugLog("ThemeDwmFrameAlpha: Active=%d source=%s alpha=%u blur=%u",
+               Active, Source, Alpha, Blur);
+    return Alpha;
+}
+
+static BOOL
+ThemeDwmColorIsDark(COLORREF Color)
+{
+    DWORD Luminance, Red, Green, Blue, Max, Min, Saturation;
+
+    Red = GetRValue(Color);
+    Green = GetGValue(Color);
+    Blue = GetBValue(Color);
+    Luminance = (Red * 299 + Green * 587 + Blue * 114) / 1000;
+    Max = max(Red, max(Green, Blue));
+    Min = min(Red, min(Green, Blue));
+    Saturation = Max != 0 ? (Max - Min) * 100 / Max : 0;
+    return Luminance >= (Saturation >= 25 ? 140u : 160u);
+}
+
+static BOOL
+ThemeDwmUseDarkText(BOOL Active)
+{
+    DWORD Value;
+    DWORD LightTheme = 0;
+    COLORREF Color;
+    BOOL Result;
+
+    if (ThemeDwmUsePersonalizedCaption(&LightTheme))
+    {
+        Color = ThemeDwmColorRef(ThemeDwmPersonalizedCaptionValue(LightTheme != 0), FALSE);
+        Result = ThemeDwmColorIsDark(Color);
+        UxDebugLog("ThemeDwmUseDarkText: Active=%d source=personalize color=0x%06lx dark=%d",
+                   Active, (unsigned long)Color, Result);
+        return Result;
+    }
+    if (ThemeDwmReadDword(Active ? L"ColorizationColorCaption" :
+                                    L"ColorizationColorCaptionInactive", &Value) &&
+        Value != 0xFFFFFFFFu && Value != 0xFFFFFFFDu && Value != 0xFFFFFFFEu)
+        Color = ThemeDwmColorRef(Value, TRUE);
+    else
+    {
+        Color = GetSysColor(Active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION);
+        ThemeDwmFrameColor(Active, &Color);
+    }
+
+    Result = ThemeDwmColorIsDark(Color);
+    UxDebugLog("ThemeDwmUseDarkText: Active=%d color=0x%06lx dark=%d",
+               Active, (unsigned long)Color, Result);
+    return Result;
+}
+
+static BOOL
+ThemeDwmUseDarkGlyph(BOOL Active)
+{
+    BOOL Result = ThemeDwmUseDarkText(Active);
+
+    UxDebugLog("ThemeDwmUseDarkGlyph: Active=%d source=caption-text dark=%d",
+               Active, Result);
+    return Result;
+}
+
+static COLORREF
+ThemeDwmCaptionTextColor(PDRAW_CONTEXT pcontext)
+{
+    DWORD Value;
+    DWORD LightTheme = 0;
+    COLORREF Color;
+    BOOL HasValue;
+
+    if (!IsCompositionActive())
+    {
+        if (SUCCEEDED(GetThemeColor(pcontext->theme, WP_CAPTION,
+                                    pcontext->Active ? CS_ACTIVE : CS_INACTIVE,
+                                    TMT_TEXTCOLOR, &Color)))
+            return Color;
+        return GetThemeSysColor(pcontext->theme, pcontext->Active ?
+                                COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT);
+    }
+    if (ThemeDwmUsePersonalizedCaption(&LightTheme))
+    {
+        Color = ThemeDwmUseDarkText(pcontext->Active) ? RGB(0, 0, 0) : RGB(255, 255, 255);
+        UxDebugLog("ThemeDwmCaptionTextColor: Active=%d source=personalize-contrast light=%u color=0x%06lx",
+                   pcontext->Active, LightTheme, (unsigned long)Color);
+        return Color;
+    }
+    HasValue = pcontext->Active ?
+        ThemeDwmReadDword(L"ColorizationColorCaption", &Value) :
+        (ThemeDwmReadDword(L"ColorizationColorCaptionInactive", &Value) ||
+         ThemeDwmReadDword(L"ColorizationColorCaption", &Value));
+
+    if (!HasValue || Value == 0xFFFFFFFFu || Value == 0xFFFFFFFDu)
+    {
+        Color = ThemeDwmUseDarkText(pcontext->Active) ? RGB(0, 0, 0) : RGB(255, 255, 255);
+        UxDebugLog("ThemeDwmCaptionTextColor: Active=%d has=%d raw=0x%08lx source=contrast color=0x%06lx",
+                   pcontext->Active, HasValue, (unsigned long)Value, (unsigned long)Color);
+        return Color;
+    }
+    if (Value == 0xFFFFFFFEu)
+    {
+        if (SUCCEEDED(GetThemeColor(pcontext->theme, WP_CAPTION,
+                                    pcontext->Active ? CS_ACTIVE : CS_INACTIVE,
+                                    TMT_TEXTCOLOR, &Color)))
+        {
+            UxDebugLog("ThemeDwmCaptionTextColor: Active=%d has=%d raw=0x%08lx source=theme color=0x%06lx",
+                       pcontext->Active, HasValue, (unsigned long)Value, (unsigned long)Color);
+            return Color;
+        }
+        Color = GetThemeSysColor(pcontext->theme, pcontext->Active ?
+                                 COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT);
+        UxDebugLog("ThemeDwmCaptionTextColor: Active=%d has=%d raw=0x%08lx source=syscolor color=0x%06lx",
+                   pcontext->Active, HasValue, (unsigned long)Value, (unsigned long)Color);
+        return Color;
+    }
+    Color = ThemeDwmColorRef(Value, TRUE);
+    UxDebugLog("ThemeDwmCaptionTextColor: Active=%d has=%d raw=0x%08lx source=registry color=0x%06lx",
+               pcontext->Active, HasValue, (unsigned long)Value, (unsigned long)Color);
+    return Color;
+}
+
+#if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
+static BOOL ThemeDwmGetFrameAtlas(HTHEME *pTheme, HBITMAP *pBitmap);
+static BOOL ThemeDwmDrawAtlasButton(HDC hDC, const RECT *prc, UINT Button,
+                                    ULONG State, BOOL Active, BOOL Dark,
+                                    BOOL HasFill, COLORREF Fill,
+                                    HTHEME theme, HBITMAP atlas);
+static BOOL ThemeUseDwmFrame(HWND hWnd, DWORD Style);
+#endif
+BOOL WINAPI ThemeDwmDrawCaptionButton(HDC hDC, const RECT *prc, UINT Button,
+                                      ULONG State, BOOL Active, BOOL Dark,
+                                      BOOL HasFill, COLORREF Fill);
 
 #define NC_PREVIEW_MSGBOX_HALF_WIDTH 75
 #define NC_PREVIEW_MSGBOX_OFFSET_X -29
@@ -195,6 +857,10 @@ ThemeDrawGlowText(HDC hDC, const RECT *prcText, const RECT *prcClip, COLORREF cr
     rcText = *prcText;
     OffsetRect(&rcText, -rc.left, -rc.top);
     DrawTextW(hdcMem, pszText, cch, &rcText, dwFlags);
+    UxDebugLog("ThemeDrawGlowText: rc=%d,%d,%d,%d crKey=0x%06lx crText=0x%06lx sample=0x%08lx",
+               rc.left, rc.top, rc.right, rc.bottom,
+               (unsigned long)crKey, (unsigned long)crText,
+               nCount > 0 ? (unsigned long)pBits[0] : 0ul);
     BitBlt(hDC, rc.left, rc.top, cx, cy, hdcMem, 0, 0, SRCCOPY);
 
     SelectObject(hdcMem, hbmOld);
@@ -205,11 +871,51 @@ ThemeDrawGlowText(HDC hDC, const RECT *prcText, const RECT *prcClip, COLORREF cr
 }
 
 static BOOL
+ThemeIsBasicRendering(HWND hWnd)
+{
+    HWND Root = GetAncestor(hWnd, GA_ROOT);
+
+    if (GetPropW(Root, DWM_PROP_FORCED_BASIC_THEME) != NULL)
+        return TRUE;
+    return (ULONG_PTR)GetPropW(Root, DWM_PROP_NC_RENDERING_POLICY) ==
+           DWM_NC_RENDERING_DISABLED;
+}
+
+static BOOL
+ThemeUseDwmFrame(HWND hWnd, DWORD Style)
+{
+    HWND Root = GetAncestor(hWnd, GA_ROOT);
+
+    if ((GetWindowLongW(hWnd, GWL_EXSTYLE) & WS_EX_MDICHILD) ||
+        ThemeIsBasicRendering(hWnd) ||
+        GetPropW(Root, DWM_PROP_LEGACY_RENDERING) != NULL ||
+        GetPropW(Root, DWM_PROP_FORCED_LEGACY_RENDERING) != NULL)
+        return FALSE;
+#if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
+    HTHEME theme;
+    HBITMAP atlas;
+
+    if (!IsCompositionActive() || !UXTHEME_IsAppThemed())
+        return FALSE;
+    if (!(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
+        return FALSE;
+    if ((Style & WS_CAPTION) != WS_CAPTION)
+        return FALSE;
+    return ThemeDwmGetFrameAtlas(&theme, &atlas);
+#else
+    UNREFERENCED_PARAMETER(Style);
+    return FALSE;
+#endif
+}
+
+static BOOL
 ThemeHasCompositedFrame(void)
 {
     PTHEME_CLASS liquid;
     BOOL composited = FALSE;
 
+    if (!IsCompositionActive() || !UXTHEME_IsAppThemed())
+        return FALSE;
     liquid = MSSTYLES_OpenThemeClass(L"NonClient", L"Liquid", 96);
     if (!liquid)
         return FALSE;
@@ -355,13 +1061,22 @@ HRESULT WINAPI ThemeDrawCaptionText(PDRAW_CONTEXT pcontext, RECT* pRect, int iPa
     if (hFont)
         oldFont = SelectObject(pcontext->hDC, hFont);
 
-    if (pcontext->DarkMode)
+    if (pcontext->DwmFrame)
+        textColor = ThemeDwmCaptionTextColor(pcontext);
+    else if (pcontext->DarkMode)
         textColor = pcontext->Active ? RGB(255, 255, 255) : RGB(160, 160, 160);
     else if (FAILED(GetThemeColor(pcontext->theme, WP_CAPTION, pcontext->Active ? CS_ACTIVE : CS_INACTIVE,
                                   TMT_TEXTCOLOR, &textColor)))
         textColor = GetThemeSysColor(pcontext->theme, pcontext->Active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT);
 
     GetThemeEnumValue(pcontext->theme, iPartId, iStateId, TMT_CONTENTALIGNMENT, &align);
+    if (pcontext->DwmFrame)
+    {
+        DWORD CenterCaption = 0;
+
+        ThemeDwmReadDword(L"CenterCaption", &CenterCaption);
+        align = CenterCaption ? CA_CENTER : CA_LEFT;
+    }
     rcText = *pRect;
     if (align == CA_CENTER)
     {
@@ -387,8 +1102,11 @@ HRESULT WINAPI ThemeDrawCaptionText(PDRAW_CONTEXT pcontext, RECT* pRect, int iPa
     else if (align == CA_RIGHT)
         drawStyles |= DT_RIGHT;
 
+    UxDebugLog("ThemeDrawCaptionText: hwnd=%p DwmFrame=%d Active=%d align=%d color=0x%06lx",
+               pcontext->hWnd, pcontext->DwmFrame, pcontext->Active, align,
+               (unsigned long)textColor);
     oldTextColor = SetTextColor(pcontext->hDC, textColor);
-    if (ThemeGetGlassKey(pcontext->hWnd, &crKey))
+    if (ThemeGetGlassKey(pcontext->hWnd, &crKey) && ThemeDwmTextGlowEnabled())
     {
         RECT rcClip;
 
@@ -437,6 +1155,7 @@ ThemeInitDrawContext(PDRAW_CONTEXT pcontext,
     pcontext->hWnd = hWnd;
     pcontext->Active = IsWindowActive(hWnd, pcontext->wi.dwExStyle);
     pcontext->DarkMode = GetPropW(hWnd, immersive_dark_mode_propW) != NULL;
+    pcontext->DwmFrame = ThemeUseDwmFrame(hWnd, pcontext->wi.dwStyle);
     pcontext->theme = GetNCCaptionTheme(hWnd, pcontext->wi.dwStyle);
     if (pcontext->DarkMode && pcontext->theme)
     {
@@ -633,16 +1352,73 @@ ThemeCaptionButtonIsLeft(INT OffsetType, const RECT *ButtonRect, const RECT *Win
     }
 }
 
+static BOOL
+ThemeDwmCaptionPresetSize(UINT Style, INT Cy, UINT Button, BOOL Lone,
+                          INT *Width, INT *Height)
+{
+    INT Numerator;
+
+    if (Cy <= 0 || Style > 3)
+        return FALSE;
+
+    switch (Style)
+    {
+        case 0:
+        {
+            DWORD CustomWidth = 0;
+
+            *Height = Cy;
+            if (ThemeDwmReadDword(L"CaptionButtonsWidth", &CustomWidth) && CustomWidth > 0)
+                *Width = (INT)CustomWidth;
+            else
+                *Width = MulDiv(Cy, CAPTION_BUTTON_WIDTH_UNITS,
+                                CAPTION_BUTTON_HEIGHT_UNITS);
+            return TRUE;
+        }
+        case 1:
+            *Height = MulDiv(Cy, 18, 19);
+            Numerator = Lone || Button == DWM_CAPTION_BUTTON_CLOSE ? 44 :
+                        Button == DWM_CAPTION_BUTTON_MAXIMIZE ? 25 : 26;
+            *Width = MulDiv(Cy, Numerator, 19);
+            return TRUE;
+        case 2:
+            *Height = MulDiv(Cy, 20, 21);
+            Numerator = Lone || Button == DWM_CAPTION_BUTTON_CLOSE ? 49 :
+                        Button == DWM_CAPTION_BUTTON_MAXIMIZE ? 27 : 29;
+            *Width = MulDiv(Cy, Numerator, 21);
+            return TRUE;
+        case 3:
+            *Height = MulDiv(Cy, 21, 22);
+            if (Lone)
+                Numerator = 36;
+            else if (Button == DWM_CAPTION_BUTTON_CLOSE)
+                Numerator = 49;
+            else if (Button == DWM_CAPTION_BUTTON_MAXIMIZE)
+                Numerator = 27;
+            else
+                Numerator = 29;
+            *Width = MulDiv(Cy, Numerator, 22);
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
 static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME htheme, INT buttonHeight)
 {
     PWND_DATA pwndData;
     DWORD style;
+    DWORD CaptionButtons = 0;
+    DWORD CaptionButtonWidthSetting = 0;
     INT captionBtnWidth, captionBtnHeight, iPartId, i, topOverhang;
+    INT PresetHeight;
     RECT rcCurrent, rcWindow, rcLastButton;
     SIZE ButtonSize;
     BOOL hasLastButton = FALSE;
     BOOL lastButtonLeft = FALSE;
     BOOL composited;
+    BOOL DwmFrame;
+    BOOL PresetButtons = FALSE;
     UINT dpi;
 
     /* First of all check if we have something to do here */
@@ -672,18 +1448,31 @@ static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME 
             wi->rcWindow.bottom - wi->rcWindow.top);
 
     composited = ThemeHasCompositedFrame();
+    topOverhang = composited ? ThemeGetMaximizedTopOverhang(wi) : 0;
     if (composited)
     {
-        rcCurrent.top = 0;
+        rcCurrent.top = topOverhang;
         rcCurrent.right = wi->rcWindow.right - wi->rcWindow.left - wi->cxWindowBorders;
-        captionBtnHeight = buttonHeight + wi->cyWindowBorders;
+        captionBtnHeight = buttonHeight + wi->cyWindowBorders - topOverhang;
+        if (captionBtnHeight < buttonHeight)
+            captionBtnHeight = buttonHeight;
     }
     else
         captionBtnHeight = buttonHeight - 4;
     dpi = MSSTYLES_GetThemeDPI((PTHEME_CLASS)htheme);
     if (!dpi)
         dpi = 96;
-    topOverhang = ThemeGetMaximizedTopOverhang(wi);
+    PresetHeight = composited ? captionBtnHeight : buttonHeight;
+    DwmFrame = ThemeUseDwmFrame(hWnd, wi->dwStyle);
+    PresetButtons = ThemeDwmReadDword(L"CaptionButtons", &CaptionButtons) &&
+                    CaptionButtons <= 3 &&
+                    (CaptionButtons != 0 || DwmFrame);
+    if (PresetButtons && CaptionButtons == 0 &&
+        ThemeDwmReadDword(L"CaptionButtonsWidth", &CaptionButtonWidthSetting))
+    {
+        UxDebugLog("ThemeCaptionButtons: CaptionButtonsWidth=%u",
+                   CaptionButtonWidthSetting);
+    }
 
     for (i = CLOSEBUTTON; i <= HELPBUTTON; i++)
     {
@@ -701,6 +1490,41 @@ static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME 
         else if (i == MINBUTTON && (style & WS_MINIMIZE))
             iPartId = WP_RESTOREBUTTON;
 
+        if (PresetButtons && i <= MINBUTTON)
+        {
+            INT Width, Height, Available;
+            BOOL Lone = i == CLOSEBUTTON && (wi->dwExStyle & WS_EX_TOOLWINDOW);
+
+            if (ThemeDwmCaptionPresetSize(CaptionButtons, PresetHeight, i, Lone,
+                                          &Width, &Height))
+            {
+                Available = rcCurrent.right - rcCurrent.left;
+                if (Available < 1)
+                    Available = 1;
+                if (CaptionButtons == 0 && CaptionButtonWidthSetting != 0)
+                {
+                    if (CaptionButtonWidthSetting > (DWORD)Available)
+                        Width = Available;
+                    else
+                        Width = (INT)CaptionButtonWidthSetting;
+                }
+                if (Width > Available)
+                    Width = Available;
+                SetRect(&pwndData->rcCaptionButtons[i],
+                        rcCurrent.right - Width, rcCurrent.top,
+                        rcCurrent.right, rcCurrent.top + Height);
+                if (pwndData->rcCaptionButtons[i].top < topOverhang)
+                    OffsetRect(&pwndData->rcCaptionButtons[i], 0,
+                               topOverhang - pwndData->rcCaptionButtons[i].top);
+                pwndData->CaptionButtonLeft[i] = FALSE;
+                rcCurrent.right = pwndData->rcCaptionButtons[i].left;
+                rcLastButton = pwndData->rcCaptionButtons[i];
+                hasLastButton = TRUE;
+                lastButtonLeft = FALSE;
+                continue;
+            }
+        }
+
         if (FAILED(GetThemePartSize(htheme, NULL, iPartId, 0, NULL, TS_MIN, &ButtonSize)) ||
             ButtonSize.cy <= 0)
             ButtonSize.cx = ButtonSize.cy = captionBtnHeight;
@@ -708,9 +1532,16 @@ static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME 
         captionBtnWidth = MulDiv(ButtonSize.cx, captionBtnHeight, ButtonSize.cy);
 
         hasPlacement = ThemeGetCaptionButtonPlacement(htheme, iPartId, &offset, &offsetType);
-        if (composited && !hasPlacement)
-            captionBtnWidth = MulDiv(captionBtnHeight, CAPTION_BUTTON_WIDTH_UNITS,
-                                     CAPTION_BUTTON_HEIGHT_UNITS);
+        if (DwmFrame && !hasPlacement)
+        {
+            DWORD CustomWidth = 0;
+
+            if (ThemeDwmReadDword(L"CaptionButtonsWidth", &CustomWidth) && CustomWidth > 0)
+                captionBtnWidth = MulDiv((INT)CustomWidth, dpi, 96);
+            else
+                captionBtnWidth = MulDiv(captionBtnHeight, CAPTION_BUTTON_WIDTH_UNITS,
+                                         CAPTION_BUTTON_HEIGHT_UNITS);
+        }
         if (hasPlacement)
         {
             offset.x = MulDiv(offset.x, dpi, 96);
@@ -753,6 +1584,20 @@ static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME 
         else
             rcCurrent.right = min(rcCurrent.right, rcLastButton.left);
     }
+    UxDebugLog("ThemeCaptionButtons: hwnd=%p dwm=%d preset=%d style=%u custom=%u height=%d overhang=%d close=%d,%d,%d,%d max=%d,%d,%d,%d min=%d,%d,%d,%d",
+               hWnd, DwmFrame, PresetButtons, CaptionButtons, CaptionButtonWidthSetting, captionBtnHeight, topOverhang,
+               pwndData->rcCaptionButtons[CLOSEBUTTON].left,
+               pwndData->rcCaptionButtons[CLOSEBUTTON].top,
+               pwndData->rcCaptionButtons[CLOSEBUTTON].right,
+               pwndData->rcCaptionButtons[CLOSEBUTTON].bottom,
+               pwndData->rcCaptionButtons[MAXBUTTON].left,
+               pwndData->rcCaptionButtons[MAXBUTTON].top,
+               pwndData->rcCaptionButtons[MAXBUTTON].right,
+               pwndData->rcCaptionButtons[MAXBUTTON].bottom,
+               pwndData->rcCaptionButtons[MINBUTTON].left,
+               pwndData->rcCaptionButtons[MINBUTTON].top,
+               pwndData->rcCaptionButtons[MINBUTTON].right,
+               pwndData->rcCaptionButtons[MINBUTTON].bottom);
 }
 
 void ThemeCalculateCaptionButtonsPos(HWND hWnd, HTHEME htheme)
@@ -838,11 +1683,9 @@ ThemeDrawDarkCaptionButton(PDRAW_CONTEXT pcontext,
     INT centerX, centerY, radius;
 
     if (iStateId == BUTTON_HOT || iStateId == BUTTON_INACTIVE_HOT)
-        background = buttonId == CLOSEBUTTON ? RGB(196, 43, 28)
-                     : ThemeLiftColor(background, CAPTION_BUTTON_HOT_LIFT);
+        background = ThemeLiftColor(background, CAPTION_BUTTON_HOT_LIFT);
     else if (iStateId == BUTTON_PRESSED || iStateId == BUTTON_INACTIVE_PRESSED)
-        background = buttonId == CLOSEBUTTON ? RGB(176, 39, 25)
-                     : ThemeLiftColor(background, CAPTION_BUTTON_PRESSED_LIFT);
+        background = ThemeLiftColor(background, CAPTION_BUTTON_PRESSED_LIFT);
 
     ThemeFillSolidRect(pcontext->hDC, rect, background);
 
@@ -1034,6 +1877,41 @@ ThemeDrawCaptionButton(PDRAW_CONTEXT pcontext,
             prcCurrent->right = min(prcCurrent->right, ButtonRect->left);
     }
 
+    if (pcontext->DwmFrame && buttonId != HELPBUTTON)
+    {
+        ULONG DwmState = 0;
+
+        if (iStateId == BUTTON_HOT || iStateId == BUTTON_INACTIVE_HOT)
+            DwmState |= DWM_CAPTION_STATE_HOT(buttonId);
+        else if (iStateId == BUTTON_PRESSED || iStateId == BUTTON_INACTIVE_PRESSED)
+            DwmState |= DWM_CAPTION_STATE_PRESSED(buttonId);
+        else if (iStateId == BUTTON_DISABLED || iStateId == BUTTON_INACTIVE_DISABLED)
+            DwmState |= DWM_CAPTION_STATE_DISABLED(buttonId);
+        if (pcontext->wi.dwStyle & WS_MAXIMIZE)
+            DwmState |= DWM_CAPTION_STATE_RESTORE;
+        if (pcontext->wi.dwExStyle & WS_EX_TOOLWINDOW)
+            DwmState |= DWM_CAPTION_STATE_TOOLWINDOW;
+        if (!(pcontext->wi.dwStyle & WS_MAXIMIZEBOX))
+            DwmState |= DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MAXIMIZE);
+        if (!(pcontext->wi.dwStyle & WS_MINIMIZEBOX))
+            DwmState |= DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MINIMIZE);
+        if (ThemeDwmDrawCaptionButton(pcontext->hDC,
+                                      &pwndData->rcCaptionButtons[buttonId],
+                                      buttonId, DwmState, pcontext->Active,
+                                      pcontext->DarkMode, FALSE, 0))
+            return;
+#if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
+        {
+            HTHEME atlasTheme;
+            HBITMAP atlasBitmap;
+
+            if (IsCompositionActive() &&
+                !ThemeDwmGetFrameAtlas(&atlasTheme, &atlasBitmap))
+                return;
+        }
+#endif
+    }
+
     if (pcontext->DarkMode)
         ThemeDrawDarkCaptionButton(pcontext, buttonId, iStateId,
                                    &pwndData->rcCaptionButtons[buttonId]);
@@ -1056,7 +1934,7 @@ ThemeGetButtonState(DWORD htCurrect, DWORD htHot, DWORD htDown, BOOL Active)
 }
 
 static BOOL
-ThemeDwmHasCaptionButtons(HWND hWnd, const WINDOWINFO *wi)
+ThemeDwmFrameHasCaptionButtons(HWND hWnd, const WINDOWINFO *wi)
 {
     PWND_DATA pwndData;
 
@@ -1064,14 +1942,28 @@ ThemeDwmHasCaptionButtons(HWND hWnd, const WINDOWINFO *wi)
         return FALSE;
     if ((wi->dwStyle & (WS_CAPTION | WS_SYSMENU)) != (WS_CAPTION | WS_SYSMENU))
         return FALSE;
-    if ((ULONG_PTR)GetPropW(hWnd, DWM_PROP_BACKDROP_NC_EXTEND) <= 1 || !GetPropW(hWnd, DWM_PROP_FRAME_ALPHA))
+    if (!ThemeUseDwmFrame(hWnd, wi->dwStyle))
         return FALSE;
     pwndData = ThemeGetWndData(hWnd);
     if (!pwndData)
         return FALSE;
     if (IsRectEmpty(&pwndData->rcCaptionButtons[CLOSEBUTTON]))
         ThemeCalculateCaptionButtonsPos(hWnd, NULL);
-    return wi->rcClient.top - wi->rcWindow.top < pwndData->rcCaptionButtons[CLOSEBUTTON].bottom;
+    return !IsRectEmpty(&pwndData->rcCaptionButtons[CLOSEBUTTON]);
+}
+
+static BOOL
+ThemeDwmHasCaptionButtons(HWND hWnd, const WINDOWINFO *wi)
+{
+    PWND_DATA pwndData;
+
+    if ((ULONG_PTR)GetPropW(hWnd, DWM_PROP_BACKDROP_NC_EXTEND) <= 1 || !GetPropW(hWnd, DWM_PROP_FRAME_ALPHA))
+        return FALSE;
+    pwndData = ThemeGetWndData(hWnd);
+    if (!pwndData)
+        return FALSE;
+    return ThemeDwmFrameHasCaptionButtons(hWnd, wi) &&
+           wi->rcClient.top - wi->rcWindow.top < pwndData->rcCaptionButtons[CLOSEBUTTON].bottom;
 }
 
 static VOID
@@ -1106,7 +1998,7 @@ ThemeDwmPublishCaptionButtons(HWND hWnd, const WINDOWINFO *wi, DWORD htHot, DWOR
     if (!pwndData)
         return;
 
-    if (ThemeDwmHasCaptionButtons(hWnd, wi))
+    if (ThemeDwmFrameHasCaptionButtons(hWnd, wi))
     {
         Rect = &pwndData->rcCaptionButtons[CLOSEBUTTON];
         Row = DWM_CAPTION_PACK(Rect->top, Rect->bottom);
@@ -1170,13 +2062,836 @@ ThemeDwmUpdateCaptionButtons(HWND hWnd)
 void
 ThemeDwmRepaintCaptionButtons(HWND hWnd)
 {
-    if (GetAncestor(hWnd, GA_ROOT) != hWnd || (ULONG_PTR)GetPropW(hWnd, DWM_PROP_BACKDROP_NC_EXTEND) <= 1)
+    DWORD Style = GetWindowLongW(hWnd, GWL_STYLE);
+
+    if (GetAncestor(hWnd, GA_ROOT) != hWnd || !ThemeUseDwmFrame(hWnd, Style))
         return;
     ThemeDwmUpdateCaptionButtons(hWnd);
 }
 
+#if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
+static HTHEME g_dwmAtlasTheme;
+static HBITMAP g_dwmAtlasBitmap;
+
+void WINAPI
+ThemeDwmReloadFrameAtlas(void)
+{
+    if (g_dwmAtlasBitmap)
+        DeleteObject(g_dwmAtlasBitmap);
+    if (g_dwmAtlasTheme)
+        CloseThemeData(g_dwmAtlasTheme);
+    g_dwmAtlasBitmap = NULL;
+    g_dwmAtlasTheme = NULL;
+}
+
+static BOOL
+ThemeDwmGetFrameAtlas(HTHEME *pTheme, HBITMAP *pBitmap)
+{
+    void *stream;
+    DWORD size;
+    HBITMAP bitmap = NULL;
+
+    if (g_dwmAtlasBitmap)
+    {
+        *pTheme = g_dwmAtlasTheme;
+        *pBitmap = g_dwmAtlasBitmap;
+        return TRUE;
+    }
+
+    *pTheme = UXTHEME_OpenNcThemeData(NULL, L"DWMWindow", 0);
+    if (!*pTheme)
+    {
+        UxDebugLog("ThemeDwmGetFrameAtlas: OpenNcThemeData failed");
+        return FALSE;
+    }
+    if (FAILED(GetThemeStream(*pTheme, 0, 0, TMT_DISKSTREAM, &stream, &size, NULL)) ||
+        !MSSTYLES_LoadPngFromStream(stream, size, &bitmap))
+    {
+        UxDebugLog("ThemeDwmGetFrameAtlas: stream/PNG failed size=%u", size);
+        if (bitmap != NULL)
+            DeleteObject(bitmap);
+        CloseThemeData(*pTheme);
+        *pTheme = NULL;
+        return FALSE;
+    }
+    UxDebugLog("ThemeDwmGetFrameAtlas: atlas loaded size=%u", size);
+
+    g_dwmAtlasTheme = *pTheme;
+    g_dwmAtlasBitmap = bitmap;
+    *pBitmap = bitmap;
+    return TRUE;
+}
+
+static BOOL
+ThemeDwmDrawAtlasRect(HDC hDC, const RECT *dest, HTHEME theme, HBITMAP atlas,
+                      int part, int state)
+{
+    RECT source;
+    HDC sourceDc;
+    HGDIOBJ previous;
+    BOOL drawn;
+
+    if (FAILED(GetThemeRect(theme, part, state, TMT_ATLASRECT, &source)))
+    {
+        UxDebugLog("ThemeDwmDrawAtlasRect: GetThemeRect failed part=%d state=%d", part, state);
+        return FALSE;
+    }
+    if (source.right <= source.left || source.bottom <= source.top)
+    {
+        UxDebugLog("ThemeDwmDrawAtlasRect: empty source part=%d state=%d", part, state);
+        return FALSE;
+    }
+    UxDebugLog("ThemeDwmDrawAtlasRect: part=%d state=%d src=%d,%d,%d,%d dest=%d,%d,%d,%d",
+               part, state, source.left, source.top, source.right, source.bottom,
+               dest->left, dest->top, dest->right, dest->bottom);
+
+    sourceDc = CreateCompatibleDC(hDC);
+    if (!sourceDc)
+        return FALSE;
+    previous = SelectObject(sourceDc, atlas);
+    SetStretchBltMode(hDC, COLORONCOLOR);
+    {
+        BLENDFUNCTION Function;
+
+        Function.BlendOp = AC_SRC_OVER;
+        Function.BlendFlags = 0;
+        Function.SourceConstantAlpha = 255;
+        Function.AlphaFormat = AC_SRC_ALPHA;
+        drawn = AlphaBlend(hDC, dest->left, dest->top,
+                           dest->right - dest->left, dest->bottom - dest->top,
+                           sourceDc, source.left, source.top,
+                           source.right - source.left, source.bottom - source.top,
+                           Function);
+    }
+    SelectObject(sourceDc, previous);
+    DeleteDC(sourceDc);
+    return drawn;
+}
+
+static BOOL
+ThemeDwmDrawAtlasPiece(HDC hDC, HDC sourceDc, const RECT *dest,
+                       const RECT *source, BOOL Blend)
+{
+    if (dest->right <= dest->left || dest->bottom <= dest->top ||
+        source->right <= source->left || source->bottom <= source->top)
+        return TRUE;
+    if (Blend)
+    {
+        BLENDFUNCTION Function;
+
+        Function.BlendOp = AC_SRC_OVER;
+        Function.BlendFlags = 0;
+        Function.SourceConstantAlpha = 255;
+        Function.AlphaFormat = AC_SRC_ALPHA;
+        return AlphaBlend(hDC, dest->left, dest->top,
+                          dest->right - dest->left, dest->bottom - dest->top,
+                          sourceDc, source->left, source->top,
+                          source->right - source->left, source->bottom - source->top,
+                          Function);
+    }
+    return StretchBlt(hDC, dest->left, dest->top,
+                      dest->right - dest->left, dest->bottom - dest->top,
+                      sourceDc, source->left, source->top,
+                      source->right - source->left, source->bottom - source->top,
+                      SRCCOPY);
+}
+
+static BOOL ThemeDwmTrimAtlasAlpha(HDC sourceDc, RECT *source);
+
+static BOOL
+ThemeDwmAlignAtlasGlyph(HDC sourceDc, HTHEME theme, int glyph, int state,
+                        RECT *source)
+{
+    RECT cell = *source, bounds = *source, referenceCell, referenceBounds;
+    LONG width, height, left, top;
+
+    if (!ThemeDwmTrimAtlasAlpha(sourceDc, &bounds))
+        return FALSE;
+    if (state == 1 ||
+        FAILED(GetThemeRect(theme, glyph, 1, TMT_ATLASRECT, &referenceCell)))
+    {
+        *source = bounds;
+        return TRUE;
+    }
+    referenceBounds = referenceCell;
+    if (!ThemeDwmTrimAtlasAlpha(sourceDc, &referenceBounds))
+    {
+        *source = bounds;
+        return TRUE;
+    }
+
+    width = referenceBounds.right - referenceBounds.left;
+    height = referenceBounds.bottom - referenceBounds.top;
+    left = bounds.left + (bounds.right - bounds.left - width) / 2;
+    top = bounds.top + (bounds.bottom - bounds.top - height) / 2;
+    if (left < cell.left) left = cell.left;
+    if (top < cell.top) top = cell.top;
+    if (left + width > cell.right) left = cell.right - width;
+    if (top + height > cell.bottom) top = cell.bottom - height;
+    if (left < cell.left || top < cell.top || width <= 0 || height <= 0)
+    {
+        *source = bounds;
+        return TRUE;
+    }
+
+    source->left = left;
+    source->top = top;
+    source->right = left + width;
+    source->bottom = top + height;
+    return TRUE;
+}
+
+static BOOL
+ThemeDwmTrimAtlasAlpha(HDC sourceDc, RECT *source)
+{
+    BITMAP BitmapData;
+    BITMAPINFO Info;
+    HGDIOBJ Bitmap;
+    ULONG *Bits;
+    LONG Width, Height, X, Y, Row;
+    LONG Left = source->right, Top = source->bottom;
+    LONG Right = source->left, Bottom = source->top;
+
+    Bitmap = GetCurrentObject(sourceDc, OBJ_BITMAP);
+    if (!Bitmap || GetObjectW(Bitmap, sizeof(BitmapData), &BitmapData) != sizeof(BitmapData))
+        return FALSE;
+    Width = BitmapData.bmWidth;
+    Height = BitmapData.bmHeight;
+    if (Height < 0)
+        Height = -Height;
+    if (Width <= 0 || Height <= 0 || source->left < 0 || source->top < 0 ||
+        source->right > Width || source->bottom > Height)
+        return FALSE;
+
+    ZeroMemory(&Info, sizeof(Info));
+    Info.bmiHeader.biSize = sizeof(Info.bmiHeader);
+    Info.bmiHeader.biWidth = Width;
+    Info.bmiHeader.biHeight = Height;
+    Info.bmiHeader.biPlanes = 1;
+    Info.bmiHeader.biBitCount = 32;
+    Info.bmiHeader.biCompression = BI_RGB;
+    Bits = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)Width * Height * sizeof(ULONG));
+    if (!Bits)
+        return FALSE;
+    if (!GetDIBits(sourceDc, Bitmap, 0, Height, Bits, &Info, DIB_RGB_COLORS))
+    {
+        HeapFree(GetProcessHeap(), 0, Bits);
+        return FALSE;
+    }
+
+    for (Y = source->top; Y < source->bottom; ++Y)
+    {
+        Row = Height - 1 - Y;
+        for (X = source->left; X < source->right; ++X)
+        {
+            if ((Bits[(SIZE_T)Row * Width + X] & 0xFF000000u) == 0)
+                continue;
+            if (X < Left) Left = X;
+            if (X >= Right) Right = X + 1;
+            if (Y < Top) Top = Y;
+            if (Y >= Bottom) Bottom = Y + 1;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Bits);
+
+    if (Right <= Left || Bottom <= Top)
+        return FALSE;
+    source->left = Left;
+    source->top = Top;
+    source->right = Right;
+    source->bottom = Bottom;
+    return TRUE;
+}
+
+static BOOL
+ThemeDwmDrawAtlasNineGrid(HDC hDC, const RECT *dest, HTHEME theme, HBITMAP atlas,
+                          int part, int state, BOOL Blend, BOOL Trim)
+{
+    MARGINS margins = {0};
+    RECT source, pieceSource, pieceDest;
+    HDC sourceDc;
+    HGDIOBJ previous;
+    INT left, right, top, bottom;
+    INT sourceWidth, sourceHeight;
+    BOOL drawn = TRUE;
+
+    if (FAILED(GetThemeRect(theme, part, state, TMT_ATLASRECT, &source)) ||
+        source.right <= source.left || source.bottom <= source.top)
+        return FALSE;
+    UxDebugLog("ThemeDwmDrawAtlasNineGrid: part=%d state=%d src=%d,%d,%d,%d dest=%d,%d,%d,%d",
+               part, state, source.left, source.top, source.right, source.bottom,
+               dest->left, dest->top, dest->right, dest->bottom);
+
+    sourceDc = CreateCompatibleDC(hDC);
+    if (!sourceDc)
+        return FALSE;
+    previous = SelectObject(sourceDc, atlas);
+    if (Trim && ThemeDwmTrimAtlasAlpha(sourceDc, &source))
+    {
+        UxDebugLog("ThemeDwmDrawAtlasNineGrid: part=%d state=%d trimmed=%d,%d,%d,%d",
+                   part, state, source.left, source.top, source.right, source.bottom);
+    }
+    GetThemeMargins(theme, hDC, part, state, TMT_SIZINGMARGINS, NULL, &margins);
+
+    sourceWidth = source.right - source.left;
+    sourceHeight = source.bottom - source.top;
+    left = min(max(margins.cxLeftWidth, 0), sourceWidth / 2);
+    right = min(max(margins.cxRightWidth, 0), sourceWidth / 2);
+    top = min(max(margins.cyTopHeight, 0), sourceHeight / 2);
+    bottom = min(max(margins.cyBottomHeight, 0), sourceHeight / 2);
+
+    left = min(left, dest->right - dest->left);
+    right = min(right, (dest->right - dest->left) - left);
+    top = min(top, dest->bottom - dest->top);
+    bottom = min(bottom, (dest->bottom - dest->top) - top);
+
+    SetStretchBltMode(hDC, COLORONCOLOR);
+
+#define DRAW_PIECE(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1) \
+    do { \
+        SetRect(&pieceSource, (sx0), (sy0), (sx1), (sy1)); \
+        SetRect(&pieceDest, (dx0), (dy0), (dx1), (dy1)); \
+        if (!ThemeDwmDrawAtlasPiece(hDC, sourceDc, &pieceDest, &pieceSource, Blend)) \
+            drawn = FALSE; \
+    } while (0)
+
+    DRAW_PIECE(source.left, source.top, source.left + left,
+               source.top + top, dest->left, dest->top,
+               dest->left + left, dest->top + top);
+    DRAW_PIECE(source.left + left, source.top, source.right - right,
+               source.top + top, dest->left + left, dest->top,
+               dest->right - right, dest->top + top);
+    DRAW_PIECE(source.right - right, source.top, source.right,
+               source.top + top, dest->right - right, dest->top,
+               dest->right, dest->top + top);
+
+    DRAW_PIECE(source.left, source.top + top, source.left + left,
+               source.bottom - bottom, dest->left, dest->top + top,
+               dest->left + left, dest->bottom - bottom);
+    DRAW_PIECE(source.left + left, source.top + top, source.right - right,
+               source.bottom - bottom, dest->left + left, dest->top + top,
+               dest->right - right, dest->bottom - bottom);
+    DRAW_PIECE(source.right - right, source.top + top, source.right,
+               source.bottom - bottom, dest->right - right, dest->top + top,
+               dest->right, dest->bottom - bottom);
+
+    DRAW_PIECE(source.left, source.bottom - bottom, source.left + left,
+               source.bottom, dest->left, dest->bottom - bottom,
+               dest->left + left, dest->bottom);
+    DRAW_PIECE(source.left + left, source.bottom - bottom, source.right - right,
+               source.bottom, dest->left + left, dest->bottom - bottom,
+               dest->right - right, dest->bottom);
+    DRAW_PIECE(source.right - right, source.bottom - bottom, source.right,
+               source.bottom, dest->right - right, dest->bottom - bottom,
+               dest->right, dest->bottom);
+
+#undef DRAW_PIECE
+
+    SelectObject(sourceDc, previous);
+    DeleteDC(sourceDc);
+    return drawn;
+}
+
+static BOOL
+ThemeDwmDrawAtlasGlyph(HDC hDC, const RECT *prc, HTHEME theme, HBITMAP atlas,
+                       int glyph, int state, BOOL Blend, INT OffsetY)
+{
+    RECT source, dest;
+    INT width, height;
+    HDC sourceDc;
+    HGDIOBJ previous;
+    BOOL drawn;
+
+    if (FAILED(GetThemeRect(theme, glyph, state, TMT_ATLASRECT, &source)))
+        return FALSE;
+    sourceDc = CreateCompatibleDC(hDC);
+    if (!sourceDc)
+        return FALSE;
+    previous = SelectObject(sourceDc, atlas);
+    if (ThemeDwmAlignAtlasGlyph(sourceDc, theme, glyph, state, &source))
+    {
+        UxDebugLog("ThemeDwmDrawAtlasGlyph: part=%d state=%d aligned=%d,%d,%d,%d",
+                   glyph, state, source.left, source.top, source.right, source.bottom);
+    }
+    width = source.right - source.left;
+    height = source.bottom - source.top;
+    if (width <= 0 || height <= 0)
+    {
+        SelectObject(sourceDc, previous);
+        DeleteDC(sourceDc);
+        return FALSE;
+    }
+
+    if (width > prc->right - prc->left || height > prc->bottom - prc->top)
+    {
+        INT scale = min((prc->right - prc->left) * 100 / width,
+                        (prc->bottom - prc->top) * 100 / height);
+        width = max(1, width * scale / 100);
+        height = max(1, height * scale / 100);
+    }
+
+    dest.left = prc->left + ((prc->right - prc->left) - width) / 2;
+    dest.top = prc->top + ((prc->bottom - prc->top) - height) / 2 + OffsetY;
+    if (dest.top < prc->top)
+        dest.top = prc->top;
+    if (dest.top + height > prc->bottom)
+        dest.top = prc->bottom - height;
+    dest.right = dest.left + width;
+    dest.bottom = dest.top + height;
+    UxDebugLog("ThemeDwmDrawAtlasGlyph: part=%d state=%d src=%d,%d,%d,%d dest=%d,%d,%d,%d",
+               glyph, state, source.left, source.top, source.right, source.bottom,
+               dest.left, dest.top, dest.right, dest.bottom);
+
+    SetStretchBltMode(hDC, COLORONCOLOR);
+    if (Blend)
+    {
+        BLENDFUNCTION Function;
+
+        Function.BlendOp = AC_SRC_OVER;
+        Function.BlendFlags = 0;
+        Function.SourceConstantAlpha = 255;
+        Function.AlphaFormat = AC_SRC_ALPHA;
+        drawn = AlphaBlend(hDC, dest.left, dest.top, width, height,
+                           sourceDc, source.left, source.top,
+                           source.right - source.left, source.bottom - source.top,
+                           Function);
+    }
+    else
+    {
+        drawn = StretchBlt(hDC, dest.left, dest.top, width, height,
+                           sourceDc, source.left, source.top,
+                           source.right - source.left, source.bottom - source.top,
+                           SRCCOPY);
+    }
+    SelectObject(sourceDc, previous);
+    DeleteDC(sourceDc);
+    return drawn;
+}
+
+static void
+ThemeDwmReleaseTintedGlyph(HDC sourceDc, HGDIOBJ previousSource,
+                           HDC destDc, HGDIOBJ previousDest, HBITMAP Bitmap)
+{
+    if (sourceDc)
+    {
+        if (previousSource != NULL)
+            SelectObject(sourceDc, previousSource);
+        DeleteDC(sourceDc);
+    }
+    if (destDc)
+    {
+        if (previousDest != NULL)
+            SelectObject(destDc, previousDest);
+        DeleteDC(destDc);
+    }
+    if (Bitmap)
+        DeleteObject(Bitmap);
+}
+
+static BOOL
+ThemeDwmDrawTintedGlyph(HDC hDC, const RECT *prc, HTHEME theme, HBITMAP atlas,
+                        int glyph, int state, COLORREF Color, INT OffsetY)
+{
+    RECT source, dest;
+    BITMAPINFO Info;
+    HBITMAP Bitmap = NULL;
+    HDC sourceDc = NULL, destDc = NULL;
+    HGDIOBJ previousSource = NULL, previousDest = NULL;
+    ULONG *Bits = NULL;
+    INT width, height, index, count;
+    BLENDFUNCTION Function;
+    BOOL drawn = FALSE;
+
+    if (FAILED(GetThemeRect(theme, glyph, state, TMT_ATLASRECT, &source)))
+        return FALSE;
+    sourceDc = CreateCompatibleDC(hDC);
+    if (!sourceDc)
+        return FALSE;
+    previousSource = SelectObject(sourceDc, atlas);
+    if (ThemeDwmAlignAtlasGlyph(sourceDc, theme, glyph, state, &source))
+    {
+        UxDebugLog("ThemeDwmDrawTintedGlyph: part=%d state=%d aligned=%d,%d,%d,%d",
+                   glyph, state, source.left, source.top, source.right, source.bottom);
+    }
+    width = source.right - source.left;
+    height = source.bottom - source.top;
+    if (width <= 0 || height <= 0 ||
+        width > prc->right - prc->left || height > prc->bottom - prc->top)
+    {
+        ThemeDwmReleaseTintedGlyph(sourceDc, previousSource, NULL, NULL, NULL);
+        return FALSE;
+    }
+
+    dest.left = prc->left + ((prc->right - prc->left) - width) / 2;
+    dest.top = prc->top + ((prc->bottom - prc->top) - height) / 2 + OffsetY;
+    if (dest.top < prc->top)
+        dest.top = prc->top;
+    if (dest.top + height > prc->bottom)
+        dest.top = prc->bottom - height;
+    dest.right = dest.left + width;
+    dest.bottom = dest.top + height;
+
+    ZeroMemory(&Info, sizeof(Info));
+    Info.bmiHeader.biSize = sizeof(Info.bmiHeader);
+    Info.bmiHeader.biWidth = width;
+    Info.bmiHeader.biHeight = -height;
+    Info.bmiHeader.biPlanes = 1;
+    Info.bmiHeader.biBitCount = 32;
+    Info.bmiHeader.biCompression = BI_RGB;
+    Bitmap = CreateDIBSection(hDC, &Info, DIB_RGB_COLORS, (PVOID *)&Bits, NULL, 0);
+    if (!Bitmap || !Bits)
+    {
+        ThemeDwmReleaseTintedGlyph(sourceDc, previousSource, NULL, NULL, Bitmap);
+        return FALSE;
+    }
+    ZeroMemory(Bits, (SIZE_T)width * height * sizeof(ULONG));
+
+    destDc = CreateCompatibleDC(hDC);
+    if (!destDc)
+    {
+        ThemeDwmReleaseTintedGlyph(sourceDc, previousSource, NULL, NULL, Bitmap);
+        return FALSE;
+    }
+    previousDest = SelectObject(destDc, Bitmap);
+    Function.BlendOp = AC_SRC_OVER;
+    Function.BlendFlags = 0;
+    Function.SourceConstantAlpha = 255;
+    Function.AlphaFormat = AC_SRC_ALPHA;
+    drawn = AlphaBlend(destDc, 0, 0, width, height,
+                       sourceDc, source.left, source.top, width, height,
+                       Function);
+    GdiFlush();
+    if (!drawn)
+    {
+        ThemeDwmReleaseTintedGlyph(sourceDc, previousSource, destDc, previousDest, Bitmap);
+        return FALSE;
+    }
+
+    count = width * height;
+    for (index = 0; index < count; ++index)
+    {
+        ULONG Alpha = Bits[index] >> 24;
+        ULONG Red, Green, Blue;
+
+        if (Alpha == 0)
+            continue;
+        Red = ((ULONG)GetRValue(Color) * Alpha + 127) / 255;
+        Green = ((ULONG)GetGValue(Color) * Alpha + 127) / 255;
+        Blue = ((ULONG)GetBValue(Color) * Alpha + 127) / 255;
+        Bits[index] = (Alpha << 24) | (Red << 16) | (Green << 8) | Blue;
+    }
+    GdiFlush();
+
+    drawn = AlphaBlend(hDC, dest.left, dest.top, width, height,
+                       destDc, 0, 0, width, height, Function);
+    ThemeDwmReleaseTintedGlyph(sourceDc, previousSource, destDc, previousDest, Bitmap);
+    return drawn;
+}
+
+static BOOL
+ThemeDwmSetRectPixels(HDC hDC, const RECT *prc, COLORREF Color, DWORD Alpha,
+                      UINT Mode)
+{
+    DIBSECTION Section;
+    BITMAPINFO Info;
+    HGDIOBJ Bitmap;
+    ULONG *Bits;
+    ULONG Value;
+    LONG Width, Height, X, Y, Row;
+
+    Bitmap = GetCurrentObject(hDC, OBJ_BITMAP);
+    if (!Bitmap || GetObjectW(Bitmap, sizeof(Section), &Section) != sizeof(Section))
+        return FALSE;
+    Width = Section.dsBm.bmWidth;
+    Height = Section.dsBmih.biHeight;
+    if (Height < 0)
+        Height = -Height;
+    if (Width <= 0 || Height <= 0)
+        return FALSE;
+
+    ZeroMemory(&Info, sizeof(Info));
+    Info.bmiHeader.biSize = sizeof(Info.bmiHeader);
+    Info.bmiHeader.biWidth = Width;
+    Info.bmiHeader.biHeight = Height;
+    Info.bmiHeader.biPlanes = 1;
+    Info.bmiHeader.biBitCount = 32;
+    Info.bmiHeader.biCompression = BI_RGB;
+    Bits = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)Width * Height * sizeof(ULONG));
+    if (!Bits)
+        return FALSE;
+    if (!GetDIBits(hDC, Bitmap, 0, Height, Bits, &Info, DIB_RGB_COLORS))
+    {
+        HeapFree(GetProcessHeap(), 0, Bits);
+        return FALSE;
+    }
+
+    Value = Alpha << 24;
+    if (Mode != 0)
+        Value |= ((((ULONG)GetRValue(Color) * Alpha + 127) / 255) << 16) |
+                 ((((ULONG)GetGValue(Color) * Alpha + 127) / 255) << 8) |
+                  ((ULONG)GetBValue(Color) * Alpha + 127) / 255;
+
+    for (Y = prc->top; Y < prc->bottom && Y < Height; ++Y)
+    {
+        Row = Height - 1 - Y;
+        if (Row < 0 || Row >= Height)
+            continue;
+        for (X = prc->left; X < prc->right && X < Width; ++X)
+        {
+            ULONG Pixel;
+
+            if (X < 0 || Row < 0)
+                continue;
+            Pixel = Bits[(SIZE_T)Row * Width + X];
+            if (Mode == 2 && (Pixel & 0xFF000000u) != 0)
+                continue;
+            Bits[(SIZE_T)Row * Width + X] =
+                Mode != 0 ? Value : ((Pixel & 0x00FFFFFFu) | Value);
+        }
+    }
+
+    SetDIBits(hDC, Bitmap, 0, Height, Bits, &Info, DIB_RGB_COLORS);
+    HeapFree(GetProcessHeap(), 0, Bits);
+    return TRUE;
+}
+
+static BOOL
+ThemeDwmFillRectAlpha(HDC hDC, const RECT *prc, COLORREF Color, DWORD Alpha)
+{
+    return ThemeDwmSetRectPixels(hDC, prc, Color, Alpha, 1);
+}
+
+static BOOL
+ThemeDwmFillUncoveredRect(HDC hDC, const RECT *prc, COLORREF Color, DWORD Alpha)
+{
+    return ThemeDwmSetRectPixels(hDC, prc, Color, Alpha, 2);
+}
+
+static BOOL
+ThemeDwmClearRect(HDC hDC, const RECT *prc)
+{
+    return ThemeDwmSetRectPixels(hDC, prc, 0, 0, 1);
+}
+
+static BOOL
+ThemeDwmDrawAtlasButton(HDC hDC, const RECT *prc, UINT Button, ULONG State,
+                        BOOL Active, BOOL Dark, BOOL HasFill, COLORREF Fill,
+                        HTHEME theme, HBITMAP atlas)
+{
+    static const int Backgrounds[2][DWM_CAPTION_BUTTONS] =
+    {
+        { 7, 5, 3 },
+        { 8, 6, 4 }
+    };
+    static const int Glyphs[DWM_CAPTION_BUTTONS] = { 11, 19, 23 };
+    int part, glyph, state, glyphState;
+    INT glyphOffsetY;
+    COLORREF color;
+    DWORD Alpha;
+    DWORD LightTheme = 0;
+    BOOL useDarkGlyph;
+
+    if (Button >= DWM_CAPTION_BUTTONS)
+        return FALSE;
+    if (State & DWM_CAPTION_STATE_DISABLED(Button))
+        state = 4;
+    else if (State & DWM_CAPTION_STATE_PRESSED(Button))
+        state = 3;
+    else if (State & DWM_CAPTION_STATE_HOT(Button))
+        state = 2;
+    else
+        state = 1;
+    glyphOffsetY = Button == DWM_CAPTION_BUTTON_CLOSE ? (state == 3 ? -1 : 1) : 0;
+
+    part = Backgrounds[Active ? 0 : 1][Button];
+    if (Button == DWM_CAPTION_BUTTON_CLOSE &&
+        (State & DWM_CAPTION_STATE_TOOLWINDOW))
+    {
+        part = Active ? 36 : 37;
+        glyph = 38;
+    }
+    else
+    {
+        if (Button == DWM_CAPTION_BUTTON_CLOSE &&
+            (State & DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MAXIMIZE)) &&
+            (State & DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MINIMIZE)))
+            part = Active ? 9 : 10;
+        glyph = Glyphs[Button];
+    }
+    if (Button == DWM_CAPTION_BUTTON_MAXIMIZE &&
+        (State & DWM_CAPTION_STATE_RESTORE))
+        glyph = 27;
+
+    color = HasFill ? Fill : GetSysColor(Active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION);
+    if (!HasFill)
+        ThemeDwmFrameColor(Active, &color);
+    Alpha = ThemeDwmFrameAlpha(Active);
+    ThemeDwmFillRectAlpha(hDC, prc, color, Alpha);
+    ThemeDwmDrawAtlasNineGrid(hDC, prc, theme, atlas, part, state, TRUE, TRUE);
+    useDarkGlyph = ThemeDwmUseDarkGlyph(Active);
+    if (Button == DWM_CAPTION_BUTTON_CLOSE && state != 1 &&
+        ThemeDwmUsePersonalizedCaption(&LightTheme) && LightTheme)
+        useDarkGlyph = FALSE;
+    glyphState = !useDarkGlyph && state != 4 ? (state == 3 ? 3 : 2) : state;
+
+    UxDebugLog("ThemeDwmDrawAtlasButton: Button=%u State=0x%x Active=%d Dark=%d hasFill=%d part=%d glyph=%d state=%d rect=%d,%d,%d,%d fill=0x%06lx alpha=%u darkGlyph=%d",
+               Button, State, Active, Dark, HasFill, part, glyph, state,
+               prc->left, prc->top, prc->right, prc->bottom,
+               (unsigned long)color, Alpha, useDarkGlyph);
+
+    if (state == 4)
+        color = RGB(105, 105, 105);
+    else if (!Active && state == 1)
+        color = useDarkGlyph ? RGB(120, 120, 120) : RGB(160, 160, 160);
+    else
+        color = useDarkGlyph ? RGB(33, 33, 33) : RGB(255, 255, 255);
+    if (ThemeDwmDrawTintedGlyph(hDC, prc, theme, atlas, glyph, state, color,
+                                glyphOffsetY))
+        return TRUE;
+    return ThemeDwmDrawAtlasGlyph(hDC, prc, theme, atlas, glyph, glyphState, TRUE,
+                                  glyphOffsetY);
+}
+
 BOOL WINAPI
-ThemeDwmDrawCaptionButton(HDC hDC, const RECT *prc, UINT Button, ULONG State, BOOL Active, BOOL Dark)
+ThemeDwmDrawFrameBackground(HDC hDC, const RECT *prc, BOOL Active, ULONG Flags)
+{
+    HTHEME theme;
+    HBITMAP atlas;
+    COLORREF color;
+    RECT band, frame;
+    BOOL drawn = TRUE, frameFilled;
+    BOOL captionDrawn, topDrawn = FALSE, bottomDrawn = FALSE;
+    BOOL leftDrawn = FALSE, rightDrawn = FALSE;
+    BOOL drawBorders = !(Flags & (DWM_WINDOW_NO_MODERN_BORDER |
+                                 DWM_WINDOW_NO_BORDER_COLOR));
+    DWORD Alpha;
+    INT frameState = Active ? 1 : 2;
+    INT captionState = 1;
+    int captionHeight = 30, border = 8;
+    DIBSECTION Section;
+    HGDIOBJ Bitmap;
+    BOOL isDib;
+
+    if (!hDC || !prc || prc->right <= prc->left || prc->bottom <= prc->top)
+        return FALSE;
+    if (!IsCompositionActive())
+        return FALSE;
+    if (!ThemeDwmGetFrameAtlas(&theme, &atlas))
+    {
+        UxDebugLog("ThemeDwmDrawFrameBackground: no atlas");
+        return FALSE;
+    }
+    Bitmap = GetCurrentObject(hDC, OBJ_BITMAP);
+    isDib = Bitmap && GetObjectW(Bitmap, sizeof(Section), &Section) == sizeof(Section);
+    GetThemeInt(theme, 0, 0, TMT_CAPTIONBARHEIGHT, &captionHeight);
+    GetThemeInt(theme, 0, 0, TMT_SIZINGBORDERWIDTH, &border);
+    if (captionHeight < 1) captionHeight = 30;
+    if (border < 1) border = 8;
+    if (captionHeight > (prc->bottom - prc->top)) captionHeight = prc->bottom - prc->top;
+    if (border > (prc->right - prc->left) / 2) border = (prc->right - prc->left) / 2;
+    if (border > (prc->bottom - prc->top) / 2) border = (prc->bottom - prc->top) / 2;
+
+    color = GetSysColor(Active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION);
+    ThemeDwmFrameColor(Active, &color);
+    Alpha = ThemeDwmFrameAlpha(Active);
+
+    frame = *prc;
+    if (frame.right <= frame.left || frame.bottom <= frame.top)
+        return FALSE;
+    if (captionHeight > frame.bottom - frame.top) captionHeight = frame.bottom - frame.top;
+
+    UxDebugLog("ThemeDwmDrawFrameBackground: Active=%d isDib=%d rect=%d,%d,%d,%d frame=%d,%d,%d,%d captionHeight=%d border=%d fill=0x%06lx alpha=%u captionPart=%d frameState=%d flags=0x%08lx",
+               Active, isDib, prc->left, prc->top, prc->right, prc->bottom,
+               frame.left, frame.top, frame.right, frame.bottom,
+               captionHeight, border, (unsigned long)color, Alpha,
+               Active ? 3 : 4, frameState, Flags);
+
+    band = frame;
+    band.bottom = band.top + captionHeight;
+    if (!isDib)
+        ThemeFillSolidRect(hDC, &band, color);
+    captionDrawn = ThemeDwmDrawAtlasNineGrid(hDC, &band, theme, atlas,
+                                             Active ? 3 : 4, captionState, TRUE,
+                                              FALSE);
+    if (!captionDrawn)
+        drawn = FALSE;
+    UxDebugLog("ThemeDwmDrawFrameBackground: drawn=%d/%d", captionDrawn, drawn);
+    frameFilled = ThemeDwmFillUncoveredRect(hDC, &frame, color, Alpha);
+
+    if (drawBorders)
+    {
+        band = *prc;
+        band.bottom = band.top + border;
+        if (!isDib)
+        {
+            ThemeFillSolidRect(hDC, &band, color);
+            topDrawn = TRUE;
+        }
+        else
+            topDrawn = ThemeDwmDrawAtlasRect(hDC, &band, theme, atlas, 46, frameState);
+        if (!topDrawn)
+            drawn = FALSE;
+
+        band = *prc;
+        band.top = band.bottom - border;
+        if (!isDib)
+        {
+            ThemeFillSolidRect(hDC, &band, color);
+            bottomDrawn = TRUE;
+        }
+        else
+            bottomDrawn = ThemeDwmDrawAtlasRect(hDC, &band, theme, atlas, 1, frameState);
+        if (!bottomDrawn)
+            drawn = FALSE;
+
+        band = *prc;
+        band.right = band.left + border;
+        if (!isDib)
+        {
+            ThemeFillSolidRect(hDC, &band, color);
+            leftDrawn = TRUE;
+        }
+        else
+            leftDrawn = ThemeDwmDrawAtlasRect(hDC, &band, theme, atlas, 31, frameState);
+        if (!leftDrawn)
+            drawn = FALSE;
+
+        band = *prc;
+        band.left = band.right - border;
+        if (!isDib)
+        {
+            ThemeFillSolidRect(hDC, &band, color);
+            rightDrawn = TRUE;
+        }
+        else
+            rightDrawn = ThemeDwmDrawAtlasRect(hDC, &band, theme, atlas, 33, frameState);
+        if (!rightDrawn)
+            drawn = FALSE;
+    }
+    UxDebugLog("ThemeDwmDrawFrameBackground: ModernBorders=%d prefill=%d color=0x%06lx borders top=%d bottom=%d left=%d right=%d drawn=%d filled=%d",
+               drawBorders, !isDib, (unsigned long)color, topDrawn, bottomDrawn, leftDrawn, rightDrawn, drawn, frameFilled);
+    return frameFilled;
+}
+#else
+void WINAPI
+ThemeDwmReloadFrameAtlas(void)
+{
+}
+
+BOOL WINAPI
+ThemeDwmDrawFrameBackground(HDC hDC, const RECT *prc, BOOL Active, ULONG Flags)
+{
+    UNREFERENCED_PARAMETER(hDC);
+    UNREFERENCED_PARAMETER(prc);
+    UNREFERENCED_PARAMETER(Active);
+    UNREFERENCED_PARAMETER(Flags);
+    return FALSE;
+}
+#endif
+
+BOOL WINAPI
+ThemeDwmDrawCaptionButton(HDC hDC, const RECT *prc, UINT Button, ULONG State, BOOL Active, BOOL Dark,
+                          BOOL HasFill, COLORREF Fill)
 {
     static const CAPTIONBUTTON Buttons[DWM_CAPTION_BUTTONS] = { CLOSEBUTTON, MAXBUTTON, MINBUTTON };
     DRAW_CONTEXT context;
@@ -1194,6 +2909,22 @@ ThemeDwmDrawCaptionButton(HDC hDC, const RECT *prc, UINT Button, ULONG State, BO
         iState = Active ? BUTTON_HOT : BUTTON_INACTIVE_HOT;
     else
         iState = Active ? BUTTON_NORMAL : BUTTON_INACTIVE;
+
+#if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
+    {
+        HTHEME atlasTheme;
+        HBITMAP atlasBitmap;
+
+        if (IsCompositionActive())
+        {
+            if (!ThemeDwmGetFrameAtlas(&atlasTheme, &atlasBitmap))
+                return FALSE;
+            if (ThemeDwmDrawAtlasButton(hDC, prc, Button, State, Active, Dark,
+                                        HasFill, Fill, atlasTheme, atlasBitmap))
+                return TRUE;
+        }
+    }
+#endif
 
     if (Dark)
     {
@@ -1252,7 +2983,7 @@ ThemeDwmDefWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT
     if (!plResult || (Msg != WM_NCHITTEST && Msg != WM_NCMOUSEMOVE && Msg != WM_NCMOUSELEAVE))
         return FALSE;
     wi.cbSize = sizeof(wi);
-    if (!GetWindowInfo(hWnd, &wi) || !ThemeDwmHasCaptionButtons(hWnd, &wi))
+    if (!GetWindowInfo(hWnd, &wi) || !ThemeDwmFrameHasCaptionButtons(hWnd, &wi))
         return FALSE;
 
     if (Msg == WM_NCHITTEST)
@@ -1307,6 +3038,78 @@ ThemeDrawCaptionButtons(PDRAW_CONTEXT pcontext, DWORD htHot, DWORD htDown)
     ThemeEndBufferedPaint(pcontext, 0, 0, rcCurrent.right, pcontext->CaptionHeight);
 }
 
+static void
+ThemeFillFrameColor(PDRAW_CONTEXT pcontext, const RECT *rect, int iPart, int iState,
+                    BOOL Border)
+{
+    COLORREF Color = GetSysColor(pcontext->Active ? COLOR_ACTIVECAPTION :
+                                                    COLOR_INACTIVECAPTION);
+    BOOL Composition = IsCompositionActive();
+    BOOL ModernBorders = ThemeDwmModernBordersEnabled(pcontext->hWnd);
+    BOOL MdiChild = (pcontext->wi.dwExStyle & WS_EX_MDICHILD) != 0;
+    BOOL BasicTheme = ThemeIsBasicRendering(pcontext->hWnd);
+    HWND Root = GetAncestor(pcontext->hWnd, GA_ROOT);
+    BOOL LegacyTheme = GetPropW(Root, DWM_PROP_LEGACY_RENDERING) != NULL ||
+                       GetPropW(Root, DWM_PROP_FORCED_LEGACY_RENDERING) != NULL;
+    BOOL NoBorderColor = (ULONG_PTR)GetPropW(pcontext->hWnd,
+                                             DWM_PROP_BORDER_COLOR) == DWM_BORDER_COLOR_NONE;
+    BOOL HasDwmColor;
+    DWORD Alpha;
+
+    UxDebugLog("ThemeFillFrameColor: enter hwnd=%p border=%d part=%d state=%d active=%d composition=%d modern=%d noBorderColor=%d sys=0x%06lx rect=%d,%d,%d,%d",
+               pcontext->hWnd, Border, iPart, iState, pcontext->Active,
+               Composition, ModernBorders, NoBorderColor, (unsigned long)Color,
+               rect->left, rect->top, rect->right, rect->bottom);
+
+    if (Border)
+        ThemeDwmClearRect(pcontext->hDC, rect);
+    if (Border && NoBorderColor)
+    {
+        UxDebugLog("ThemeFillFrameColor: hwnd=%p border=%d part=%d skipped=noBorderColor",
+                   pcontext->hWnd, Border, iPart);
+        return;
+    }
+    if (Border && Composition && !ModernBorders && !MdiChild && !BasicTheme && !LegacyTheme)
+    {
+        UxDebugLog("ThemeFillFrameColor: hwnd=%p border=%d part=%d skipped=noModernBorders",
+                   pcontext->hWnd, Border, iPart);
+        return;
+    }
+
+    HasDwmColor = Composition && !MdiChild && !BasicTheme && !LegacyTheme &&
+                  (!Border || ModernBorders) &&
+                  ThemeDwmFrameColor(pcontext->Active, &Color);
+    if (HasDwmColor)
+    {
+        Alpha = ThemeDwmFrameAlpha(pcontext->Active);
+        UxDebugLog("ThemeFillFrameColor: hwnd=%p border=%d part=%d source=dwm color=0x%06lx alpha=%u",
+                   pcontext->hWnd, Border, iPart, (unsigned long)Color, Alpha);
+        if (Alpha < 255 && ThemeDwmFillRectAlpha(pcontext->hDC, rect, Color, Alpha))
+        {
+            UxDebugLog("ThemeFillFrameColor: hwnd=%p border=%d part=%d drawn=alpha-blend",
+                       pcontext->hWnd, Border, iPart);
+            return;
+        }
+        UxDebugLog("ThemeFillFrameColor: hwnd=%p border=%d part=%d drawn=solid",
+                   pcontext->hWnd, Border, iPart);
+        ThemeFillSolidRect(pcontext->hDC, rect, Color);
+        return;
+    }
+    if (Composition && !MdiChild && !BasicTheme && !LegacyTheme &&
+        (!Border || ModernBorders) && pcontext->DarkMode)
+    {
+        Color = ThemeDarkCaptionColor(pcontext);
+        UxDebugLog("ThemeFillFrameColor: hwnd=%p border=%d part=%d source=dark color=0x%06lx",
+                   pcontext->hWnd, Border, iPart, (unsigned long)Color);
+        ThemeFillSolidRect(pcontext->hDC, rect, Color);
+        return;
+    }
+
+    UxDebugLog("ThemeFillFrameColor: hwnd=%p border=%d part=%d source=theme",
+               pcontext->hWnd, Border, iPart);
+    DrawThemeBackground(pcontext->theme, pcontext->hDC, iPart, iState, rect, NULL);
+}
+
 /* Used from WM_NCPAINT and WM_NCACTIVATE handlers */
 static void
 ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent, DWORD htHot, DWORD htDown)
@@ -1314,6 +3117,7 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent, DWORD htHot, DWORD ht
     RECT rcPart, rcContent;
     int iPart, iState;
     HICON hIcon;
+    DWORD DisableModernBorders = 1;
 
     // See also win32ss/user/ntuser/nonclient.c!UserDrawCaptionBar
     // and win32ss/user/ntuser/nonclient.c!UserDrawCaption
@@ -1338,10 +3142,8 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent, DWORD htHot, DWORD ht
     rcPart = *prcCurrent;
     rcPart.bottom = rcPart.top + pcontext->CaptionHeight;
     prcCurrent->top = rcPart.bottom;
-    if (pcontext->DarkMode)
-        ThemeFillSolidRect(pcontext->hDC, &rcPart, ThemeDarkCaptionColor(pcontext));
-    else
-        DrawThemeBackground(pcontext->theme, pcontext->hDC, iPart, iState, &rcPart, NULL);
+    if (!pcontext->DwmFrame || !GetPropW(pcontext->hWnd, DWM_PROP_THEMED_FRAME))
+        ThemeFillFrameColor(pcontext, &rcPart, iPart, iState, FALSE);
 
     rcContent = rcPart;
     rcContent.top += ThemeGetMaximizedTopOverhang(&pcontext->wi);
@@ -1365,6 +3167,9 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent, DWORD htHot, DWORD ht
 
     rcContent.left = rcPart.left;
     rcContent.right = rcPart.right;
+    if (!ThemeDwmReadDword(L"DisableModernBorders", &DisableModernBorders) ||
+        DisableModernBorders == 0)
+        rcContent.left += 4;
 
     /* Draw the icon */
     if (hIcon)
@@ -1387,33 +3192,39 @@ ThemeDrawBorders(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
 {
     RECT rcPart;
     int iState = pcontext->Active ? FS_ACTIVE : FS_INACTIVE;
+    BOOL Themed = GetPropW(pcontext->hWnd, DWM_PROP_THEMED_FRAME) != NULL;
+    BOOL NoBorderColor = (ULONG_PTR)GetPropW(pcontext->hWnd,
+                                             DWM_PROP_BORDER_COLOR) == DWM_BORDER_COLOR_NONE;
+
+    UxDebugLog("ThemeDrawBorders: hwnd=%p dwmFrame=%d themed=%d active=%d composition=%d modern=%d noBorderColor=%d borders=%ld/%ld rect=%d,%d,%d,%d",
+               pcontext->hWnd, pcontext->DwmFrame, Themed, pcontext->Active,
+               IsCompositionActive(), ThemeDwmModernBordersEnabled(pcontext->hWnd), NoBorderColor,
+               (long)pcontext->wi.cxWindowBorders, (long)pcontext->wi.cyWindowBorders,
+               prcCurrent->left, prcCurrent->top, prcCurrent->right, prcCurrent->bottom);
+
+    if (pcontext->DwmFrame && Themed)
+    {
+        UxDebugLog("ThemeDrawBorders: hwnd=%p skipped=themedFrame", pcontext->hWnd);
+        return;
+    }
 
     /* Draw the bottom border */
     rcPart = *prcCurrent;
     rcPart.top = rcPart.bottom - pcontext->wi.cyWindowBorders;
     prcCurrent->bottom = rcPart.top;
-    if (pcontext->DarkMode)
-        ThemeFillSolidRect(pcontext->hDC, &rcPart, ThemeDarkCaptionColor(pcontext));
-    else
-        DrawThemeBackground(pcontext->theme, pcontext->hDC, WP_FRAMEBOTTOM, iState, &rcPart, NULL);
+    ThemeFillFrameColor(pcontext, &rcPart, WP_FRAMEBOTTOM, iState, TRUE);
 
     /* Draw the left border */
     rcPart = *prcCurrent;
     rcPart.right = rcPart.left + pcontext->wi.cxWindowBorders ;
     prcCurrent->left = rcPart.right;
-    if (pcontext->DarkMode)
-        ThemeFillSolidRect(pcontext->hDC, &rcPart, ThemeDarkCaptionColor(pcontext));
-    else
-        DrawThemeBackground(pcontext->theme, pcontext->hDC, WP_FRAMELEFT, iState, &rcPart, NULL);
+    ThemeFillFrameColor(pcontext, &rcPart, WP_FRAMELEFT, iState, TRUE);
 
     /* Draw the right border */
     rcPart = *prcCurrent;
     rcPart.left = rcPart.right - pcontext->wi.cxWindowBorders;
     prcCurrent->right = rcPart.left;
-    if (pcontext->DarkMode)
-        ThemeFillSolidRect(pcontext->hDC, &rcPart, ThemeDarkCaptionColor(pcontext));
-    else
-        DrawThemeBackground(pcontext->theme, pcontext->hDC, WP_FRAMERIGHT, iState, &rcPart, NULL);
+    ThemeFillFrameColor(pcontext, &rcPart, WP_FRAMERIGHT, iState, TRUE);
 }
 
 static void
@@ -1516,6 +3327,25 @@ static void ThemeRecordScrollBarPainted(PDRAW_CONTEXT pcontext, INT nBar, LONG i
     pwndData->ScrollBarPainted[nBar] = RectVisible(pcontext->hDC, &rc);
 }
 
+static void ThemeDrawGripGlyph(HDC hdc, const RECT *rc)
+{
+    HPEN Pen, Previous;
+    LONG Size, Step;
+
+    Size = rc->right - rc->left;
+    if (rc->bottom - rc->top < Size)
+        Size = rc->bottom - rc->top;
+    Pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_BTNSHADOW));
+    Previous = SelectObject(hdc, Pen);
+    for (Step = 3; Step + 2 < Size; Step += 4)
+    {
+        MoveToEx(hdc, rc->right - Step, rc->bottom - 2, NULL);
+        LineTo(hdc, rc->right - 2, rc->bottom - Step);
+    }
+    SelectObject(hdc, Previous);
+    DeleteObject(Pen);
+}
+
 static void ThemeDrawScrollBarsGrip(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
 {
     RECT rcPart;
@@ -1523,14 +3353,18 @@ static void ThemeDrawScrollBarsGrip(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
     RECT ParentClientRect;
     DWORD ParentStyle;
 
-    rcPart = *prcCurrent;
-
+    rcPart.top = pcontext->wi.rcClient.bottom - pcontext->wi.rcWindow.top;
+    rcPart.bottom = rcPart.top + GetSystemMetrics(SM_CYHSCROLL);
     if (pcontext->wi.dwExStyle & WS_EX_LEFTSCROLLBAR)
-       rcPart.right = rcPart.left + GetSystemMetrics(SM_CXVSCROLL);
-    else
+    {
+       rcPart.right = pcontext->wi.rcClient.left - pcontext->wi.rcWindow.left;
        rcPart.left = rcPart.right - GetSystemMetrics(SM_CXVSCROLL);
-
-    rcPart.top = rcPart.bottom - GetSystemMetrics(SM_CYHSCROLL);
+    }
+    else
+    {
+       rcPart.left = pcontext->wi.rcClient.right - pcontext->wi.rcWindow.left;
+       rcPart.right = rcPart.left + GetSystemMetrics(SM_CXVSCROLL);
+    }
 
     FillRect(pcontext->hDC, &rcPart, GetSysColorBrush(COLOR_BTNFACE));
 
@@ -1538,15 +3372,16 @@ static void ThemeDrawScrollBarsGrip(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
     GetClientRect(hwndParent, &ParentClientRect);
     ParentStyle = GetWindowLongW(hwndParent, GWL_STYLE);
 
+    UxDebugLog("GRIPDIAG hwnd=%p rect=%ld,%ld,%ldx%ld client=%ld,%ld,%ldx%ld hasGrip=%d scroll=%u/%u",
+               pcontext->hWnd, rcPart.left, rcPart.top,
+               rcPart.right - rcPart.left, rcPart.bottom - rcPart.top,
+               pcontext->wi.rcClient.left, pcontext->wi.rcClient.top,
+               pcontext->wi.rcClient.right, pcontext->wi.rcClient.bottom,
+               HASSIZEGRIP(pcontext->wi.dwStyle, pcontext->wi.dwExStyle, ParentStyle,
+                           pcontext->wi.rcWindow, ParentClientRect),
+               pcontext->wi.dwStyle & WS_HSCROLL, pcontext->wi.dwStyle & WS_VSCROLL);
     if (HASSIZEGRIP(pcontext->wi.dwStyle, pcontext->wi.dwExStyle, ParentStyle, pcontext->wi.rcWindow, ParentClientRect))
-    {
-        int iState;
-        if (pcontext->wi.dwExStyle & WS_EX_LEFTSCROLLBAR)
-            iState = pcontext->wi.dwExStyle & WS_EX_LEFTSCROLLBAR;
-        else
-            iState = SZB_RIGHTALIGN;
-        DrawThemeBackground(pcontext->scrolltheme, pcontext->hDC, SBP_SIZEBOX, iState, &rcPart, NULL);
-    }
+        ThemeDrawGripGlyph(pcontext->hDC, &rcPart);
 }
 
 static void
@@ -1554,6 +3389,11 @@ ThemePaintWindow(PDRAW_CONTEXT pcontext, RECT* prcCurrent, BOOL bDoDoubleBufferi
 {
     if (!(pcontext->wi.dwStyle & WS_VISIBLE))
         return;
+
+    if (pcontext->DwmFrame)
+        ThemeDwmDrawFrameBackground(pcontext->hDC, prcCurrent,
+                                    pcontext->Active,
+                                    ThemeDwmFrameFlags(pcontext->hWnd));
 
     if ((pcontext->wi.dwStyle & WS_CAPTION)==WS_CAPTION)
     {
@@ -1564,7 +3404,7 @@ ThemePaintWindow(PDRAW_CONTEXT pcontext, RECT* prcCurrent, BOOL bDoDoubleBufferi
             ThemeEndBufferedPaint(pcontext, 0, 0, prcCurrent->right, pcontext->CaptionHeight);
         ThemeDrawBorders(pcontext, prcCurrent);
     }
-    else
+    else if (!IsCompositionActive() || ThemeDwmModernBordersEnabled(pcontext->hWnd))
     {
         DrawClassicFrame(pcontext, prcCurrent);
     }
@@ -1574,9 +3414,6 @@ ThemePaintWindow(PDRAW_CONTEXT pcontext, RECT* prcCurrent, BOOL bDoDoubleBufferi
 
     if (HAS_MENU(pcontext->hWnd, pcontext->wi.dwStyle))
         ThemeDrawMenuBar(pcontext, prcCurrent);
-
-    if (pcontext->wi.dwExStyle & WS_EX_CLIENTEDGE)
-        DrawEdge(pcontext->hDC, prcCurrent, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
 
     ThemeRecordScrollBarPainted(pcontext, SB_HORZ, OBJID_HSCROLL, WS_HSCROLL);
     ThemeRecordScrollBarPainted(pcontext, SB_VERT, OBJID_VSCROLL, WS_VSCROLL);

@@ -220,7 +220,7 @@ KeUpdateSystemTime(IN PKTRAP_FRAME TrapFrame,
     OldTickOffset = InterlockedExchangeAdd(&KiTickOffset, -(LONG)min(Elapsed, (ULONGLONG)KeMaximumIncrement));
 
     /* If the debugger is enabled, check for break-in request */
-    if (KdDebuggerEnabled && KdPollBreakIn())
+    if (KdDebuggerEnabled && !KdDebuggerNotPresent && KdPollBreakIn())
     {
         /* Break-in requested! */
         DbgBreakPointWithStatus(DBG_STATUS_CONTROL_C);

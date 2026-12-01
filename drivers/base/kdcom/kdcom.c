@@ -21,6 +21,8 @@
 
 CPPORT KdComPort;
 BOOLEAN KdpScreenMode;
+static BOOLEAN KdpInitialized;
+extern NTSYSAPI PLOADER_PARAMETER_BLOCK KeLoaderBlock;
 #ifdef KDDEBUG
 CPPORT KdDebugComPort;
 #endif
@@ -183,6 +185,8 @@ KdDebuggerInitialize0(IN PLOADER_PARAMETER_BLOCK LoaderBlock OPTIONAL)
 {
 #define CONST_STR_LEN(x) (sizeof(x)/sizeof(x[0]) - 1)
 
+    KdpInitialized = TRUE;
+
     ULONG ComPortNumber   = DEFAULT_DEBUG_PORT;
     ULONG ComPortBaudRate = DEFAULT_DEBUG_BAUD_RATE;
     PUCHAR ComPortAddress = NULL;
@@ -337,11 +341,21 @@ KdDebuggerInitialize1(IN PLOADER_PARAMETER_BLOCK LoaderBlock OPTIONAL)
 }
 
 
+static VOID
+KdpEnsureInitialized(VOID)
+{
+    if (!KdpInitialized)
+    {
+        KdpInitialized = TRUE;
+        KdDebuggerInitialize0(KeLoaderBlock);
+    }
+}
+
 VOID
 NTAPI
 KdpSendByte(IN UCHAR Byte)
 {
-    /* Send the byte */
+    KdpEnsureInitialized();
     CpPutByte(&KdComPort, Byte);
 }
 
@@ -351,7 +365,7 @@ KdpPollByte(OUT PUCHAR OutByte)
 {
     USHORT Status;
 
-    /* Poll the byte */
+    KdpEnsureInitialized();
     Status = CpGetByte(&KdComPort, OutByte, FALSE, FALSE);
     switch (Status)
     {
@@ -373,7 +387,7 @@ KdpReceiveByte(OUT PUCHAR OutByte)
 {
     USHORT Status;
 
-    /* Get the byte */
+    KdpEnsureInitialized();
     Status = CpGetByte(&KdComPort, OutByte, TRUE, FALSE);
     switch (Status)
     {

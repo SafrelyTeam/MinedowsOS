@@ -18,6 +18,109 @@
 #define BCD_PARTITION_MBR 1
 #define BCD_KEY_ROOT L"Objects\\"
 
+static const PCWSTR BcdStorePaths[] =
+{
+    L"\\EFI\\LiberNT\\Boot\\BCD",
+    L"\\EFI\\Microsoft\\Boot\\BCD",
+    L"\\Boot\\BCD",
+};
+
+static BOOLEAN
+BcdFileExists(
+    _In_ PCWSTR Base,
+    _In_ PCWSTR Suffix)
+{
+    WCHAR Candidate[MAX_PATH];
+
+    if (FAILED(StringCbPrintfW(Candidate, sizeof(Candidate), L"%s%s", Base, Suffix)))
+        return FALSE;
+
+    return GetFileAttributesW(Candidate) != INVALID_FILE_ATTRIBUTES;
+}
+
+BOOLEAN
+BcdFindStoreFile(
+    _Out_writes_z_(Chars) PWSTR Path,
+    _In_ ULONG Chars)
+{
+    WCHAR SystemPartition[MAX_PATH];
+    WCHAR GlobalRoot[MAX_PATH];
+    WCHAR Target[MAX_PATH];
+    WCHAR Drive[3] = L"A:";
+    WCHAR Volume[MAX_PATH];
+    HANDLE Enum;
+    DWORD Size;
+    HKEY Key;
+    ULONG i;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS)
+    {
+        Size = sizeof(SystemPartition);
+        if (RegQueryValueExW(Key, L"SystemPartition", NULL, NULL,
+                             (BYTE *)SystemPartition, &Size) == ERROR_SUCCESS &&
+            SystemPartition[0] == L'\\' &&
+            SUCCEEDED(StringCbPrintfW(GlobalRoot, sizeof(GlobalRoot),
+                                      L"\\\\?\\GLOBALROOT%s", SystemPartition)))
+        {
+            for (i = 0; i < RTL_NUMBER_OF(BcdStorePaths); i++)
+            {
+                if (BcdFileExists(GlobalRoot, BcdStorePaths[i]))
+                {
+                    if (FAILED(StringCbPrintfW(Path, Chars, L"%s%s", GlobalRoot, BcdStorePaths[i])))
+                        return FALSE;
+                    return TRUE;
+                }
+            }
+        }
+        RegCloseKey(Key);
+    }
+
+    for (Drive[0] = L'A'; Drive[0] <= L'Z'; Drive[0]++)
+    {
+        if (!QueryDosDeviceW(Drive, Target, ARRAYSIZE(Target)))
+            continue;
+
+        for (i = 0; i < RTL_NUMBER_OF(BcdStorePaths); i++)
+        {
+            if (BcdFileExists(Drive, BcdStorePaths[i]))
+            {
+                if (FAILED(StringCbPrintfW(Path, Chars, L"%s%s", Drive, BcdStorePaths[i])))
+                    return FALSE;
+                return TRUE;
+            }
+        }
+    }
+
+    Enum = FindFirstVolumeW(Volume, ARRAYSIZE(Volume));
+    if (Enum != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            Size = (DWORD)wcslen(Volume);
+            if (Size && Volume[Size - 1] == L'\\')
+                Volume[Size - 1] = UNICODE_NULL;
+
+            for (i = 0; i < RTL_NUMBER_OF(BcdStorePaths); i++)
+            {
+                if (BcdFileExists(Volume, BcdStorePaths[i]))
+                {
+                    if (FAILED(StringCbPrintfW(Path, Chars, L"%s%s", Volume, BcdStorePaths[i])))
+                    {
+                        FindVolumeClose(Enum);
+                        return FALSE;
+                    }
+                    FindVolumeClose(Enum);
+                    return TRUE;
+                }
+            }
+        } while (FindNextVolumeW(Enum, Volume, ARRAYSIZE(Volume)));
+
+        FindVolumeClose(Enum);
+    }
+
+    return FALSE;
+}
+
 BOOLEAN
 BcdBuildPartitionDevice(
     _In_ PCWSTR Path,
@@ -177,6 +280,90 @@ BcdOpenStoreFile(
         Access |= KEY_WRITE;
 
     return RegLoadAppKeyW(Path, Store, Access, 0, 0) == ERROR_SUCCESS;
+}
+
+static BOOLEAN
+BcdEnablePrivilege(
+    _In_ HANDLE Token,
+    _In_ PCWSTR Name,
+    _Out_ PTOKEN_PRIVILEGES Previous)
+{
+    TOKEN_PRIVILEGES Privilege;
+    DWORD PreviousSize = sizeof(*Previous);
+    LUID Luid;
+
+    if (!LookupPrivilegeValueW(NULL, Name, &Luid))
+        return FALSE;
+
+    Privilege.PrivilegeCount = 1;
+    Privilege.Privileges[0].Luid = Luid;
+    Privilege.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    SetLastError(ERROR_SUCCESS);
+    if (!AdjustTokenPrivileges(Token,
+                               FALSE,
+                               &Privilege,
+                               sizeof(*Previous),
+                               Previous,
+                               &PreviousSize))
+    {
+        return FALSE;
+    }
+
+    return GetLastError() == ERROR_SUCCESS;
+}
+
+BOOLEAN
+BcdOpenSystemStore(
+    _In_ BOOLEAN Writable,
+    _Out_ PHKEY Store)
+{
+    TOKEN_PRIVILEGES Previous[2];
+    HANDLE Token;
+    REGSAM Access = Writable ? (KEY_READ | KEY_WRITE) : KEY_READ;
+    WCHAR Path[MAX_PATH];
+    LSTATUS Status;
+
+    Status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"BCD00000000", 0, Access, Store);
+    if (Status == ERROR_SUCCESS)
+        return TRUE;
+
+    if (BcdFindStoreFile(Path, ARRAYSIZE(Path)))
+    {
+        Status = RegLoadAppKeyW(Path, Store, Writable ? (KEY_READ | KEY_WRITE) : KEY_READ, 0, 0);
+        if (Status == ERROR_SUCCESS)
+            return TRUE;
+    }
+
+    if (!OpenProcessToken(GetCurrentProcess(),
+                          TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                          &Token))
+    {
+        return FALSE;
+    }
+
+    if (Writable && !BcdEnablePrivilege(Token, SE_RESTORE_NAME, &Previous[0]))
+    {
+        CloseHandle(Token);
+        return FALSE;
+    }
+
+    if (!BcdEnablePrivilege(Token, SE_BACKUP_NAME, &Previous[Writable ? 1 : 0]))
+    {
+        if (Writable)
+            AdjustTokenPrivileges(Token, FALSE, &Previous[0], 0, NULL, NULL);
+        CloseHandle(Token);
+        return FALSE;
+    }
+
+    Status = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                           L"BCD00000000",
+                           REG_OPTION_BACKUP_RESTORE,
+                           Access,
+                           Store);
+    /* Keep the backup/restore privileges enabled for the lifetime of the
+       handle so that RegFlushKey can actually persist changes to disk. */
+    CloseHandle(Token);
+    return Status == ERROR_SUCCESS;
 }
 
 BOOLEAN

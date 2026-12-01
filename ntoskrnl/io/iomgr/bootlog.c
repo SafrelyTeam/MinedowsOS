@@ -49,11 +49,9 @@ IopStopBootLog(VOID)
 
 
 VOID
-IopBootLog(PUNICODE_STRING DriverName,
-           BOOLEAN Success)
+IopBootLogMessage(PCWSTR Message)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
-    WCHAR Buffer[256];
     WCHAR ValueNameBuffer[8];
     UNICODE_STRING KeyName;
     UNICODE_STRING ValueName;
@@ -61,19 +59,10 @@ IopBootLog(PUNICODE_STRING DriverName,
     HANDLE BootLogKey;
     NTSTATUS Status;
 
-    if (IopBootLogEnabled == FALSE)
+    if (IopBootLogEnabled == FALSE || Message == NULL)
         return;
 
     ExAcquireResourceExclusiveLite(&IopBootLogResource, TRUE);
-
-    DPRINT("Boot log: %wS %wZ\n",
-           Success ? L"Loaded driver" : L"Did not load driver",
-           DriverName);
-
-    _swprintf(Buffer,
-              L"%ws %wZ",
-              Success ? L"Loaded driver" : L"Did not load driver",
-              DriverName);
 
     _swprintf(ValueNameBuffer, L"%lu", IopLogEntryCount);
 
@@ -120,8 +109,8 @@ IopBootLog(PUNICODE_STRING DriverName,
                            &ValueName,
                            0,
                            REG_SZ,
-                           (PVOID)Buffer,
-                           (ULONG)(wcslen(Buffer) + 1) * sizeof(WCHAR));
+                           (PVOID)Message,
+                           (ULONG)(wcslen(Message) + 1) * sizeof(WCHAR));
     ZwClose(BootLogKey);
     ZwClose(ControlSetKey);
 
@@ -138,9 +127,43 @@ IopBootLog(PUNICODE_STRING DriverName,
 }
 
 
+VOID
+IopBootLogDriverEvent(PCWSTR Event,
+                      PUNICODE_STRING DriverName,
+                      NTSTATUS Status)
+{
+    WCHAR Buffer[256];
+    WCHAR NameBuffer[128];
+    SIZE_T Length;
+
+    if (IopBootLogEnabled == FALSE ||
+        Event == NULL ||
+        DriverName == NULL ||
+        DriverName->Buffer == NULL)
+    {
+        return;
+    }
+
+    Length = DriverName->Length;
+    if (Length > sizeof(NameBuffer) - sizeof(WCHAR))
+        Length = sizeof(NameBuffer) - sizeof(WCHAR);
+
+    RtlCopyMemory(NameBuffer, DriverName->Buffer, Length);
+    NameBuffer[Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    _swprintf(Buffer,
+              L"%ws %ws (Status 0x%08lx)",
+              Event,
+              NameBuffer,
+              Status);
+    IopBootLogMessage(Buffer);
+}
+
+
 static
 NTSTATUS
-IopWriteLogFile(PWSTR LogText)
+IopWriteLogFile(PWSTR FileNamePath,
+                PWSTR LogText)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING FileName;
@@ -152,7 +175,7 @@ IopWriteLogFile(PWSTR LogText)
     DPRINT("IopWriteLogFile() called\n");
 
     RtlInitUnicodeString(&FileName,
-                         L"\\SystemRoot\\rosboot.log");
+                         FileNamePath);
     InitializeObjectAttributes(&ObjectAttributes,
                                &FileName,
                                OBJ_CASE_INSENSITIVE | OBJ_OPENIF,
@@ -219,7 +242,7 @@ IopWriteLogFile(PWSTR LogText)
 
 static
 NTSTATUS
-IopCreateLogFile(VOID)
+IopCreateLogFile(PWSTR FileNamePath)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING FileName;
@@ -231,10 +254,8 @@ IopCreateLogFile(VOID)
 
     DPRINT("IopSaveBootLogToFile() called\n");
 
-    ExAcquireResourceExclusiveLite(&IopBootLogResource, TRUE);
-
     RtlInitUnicodeString(&FileName,
-                         L"\\SystemRoot\\rosboot.log");
+                         FileNamePath);
     InitializeObjectAttributes(&ObjectAttributes,
                                &FileName,
                                OBJ_CASE_INSENSITIVE | OBJ_OPENIF,
@@ -293,7 +314,17 @@ IopSaveBootLogToFile(VOID)
     ULONG BufferSize;
     ULONG ResultLength;
     ULONG i;
+    ULONG EntryCount = 0;
     NTSTATUS Status;
+    PWSTR FileNames[3];
+    ULONG f;
+    PWSTR *Entries;
+    PCHAR DebugLogBuffer = NULL;
+    PWSTR DebugLogText = NULL;
+    ULONG DebugLogLength;
+    ULONG DebugLogUnicodeLength;
+    ULONG RolloverCount;
+    ULONG MaxEntries = 4096;
 
     if (IopBootLogCreate == FALSE)
         return;
@@ -302,37 +333,24 @@ IopSaveBootLogToFile(VOID)
 
     ExAcquireResourceExclusiveLite(&IopBootLogResource, TRUE);
 
-    Status = IopCreateLogFile();
-    if (!NT_SUCCESS(Status))
+    FileNames[0] = L"\\SystemRoot\\ntbtlog.txt";
+    FileNames[1] = L"\\SystemRoot\\ntlog.txt";
+    FileNames[2] = L"\\SystemRoot\\rosboot.log";
+
+    Entries = ExAllocatePool(PagedPool, MaxEntries * sizeof(PWSTR));
+    if (Entries == NULL)
     {
-        DPRINT1("IopCreateLogFile() failed (Status %lx)\n", Status);
         ExReleaseResourceLite(&IopBootLogResource);
         return;
     }
-
-    //Status = IopWriteLogFile(L"ReactOS "KERNEL_VERSION_STR);
-
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("IopWriteLogFile() failed (Status %lx)\n", Status);
-        ExReleaseResourceLite(&IopBootLogResource);
-        return;
-    }
-
-    Status = IopWriteLogFile(NULL);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("IopWriteLogFile() failed (Status %lx)\n", Status);
-        ExReleaseResourceLite(&IopBootLogResource);
-        return;
-    }
-
+    RtlZeroMemory(Entries, MaxEntries * sizeof(PWSTR));
 
     BufferSize = sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 256 * sizeof(WCHAR);
     KeyInfo = ExAllocatePool(PagedPool,
                              BufferSize);
     if (KeyInfo == NULL)
     {
+        ExFreePool(Entries);
         ExReleaseResourceLite(&IopBootLogResource);
         return;
     }
@@ -350,11 +368,12 @@ IopSaveBootLogToFile(VOID)
     if (!NT_SUCCESS(Status))
     {
         ExFreePool(KeyInfo);
+        ExFreePool(Entries);
         ExReleaseResourceLite(&IopBootLogResource);
         return;
     }
 
-    for (i = 0; ; i++)
+    for (i = 0; i < MaxEntries; i++)
     {
         _swprintf(ValueNameBuffer, L"%lu", i);
 
@@ -376,27 +395,104 @@ IopSaveBootLogToFile(VOID)
         {
             ZwClose(KeyHandle);
             ExFreePool(KeyInfo);
+            ExFreePool(Entries);
             ExReleaseResourceLite(&IopBootLogResource);
             return;
         }
 
-        Status = IopWriteLogFile((PWSTR)&KeyInfo->Data);
-        if (!NT_SUCCESS(Status))
+        if (EntryCount < MaxEntries)
         {
-            ZwClose(KeyHandle);
-            ExFreePool(KeyInfo);
-            ExReleaseResourceLite(&IopBootLogResource);
-            return;
+            PWSTR copy = ExAllocatePool(PagedPool, KeyInfo->DataLength + sizeof(WCHAR));
+            if (copy != NULL)
+            {
+                RtlCopyMemory(copy, &KeyInfo->Data, KeyInfo->DataLength);
+                copy[KeyInfo->DataLength / sizeof(WCHAR)] = UNICODE_NULL;
+                Entries[EntryCount++] = copy;
+            }
         }
 
-        /* Delete keys */
-        ZwDeleteValueKey(KeyHandle,
-                         &ValueName);
+        if (!NT_SUCCESS(ZwDeleteValueKey(KeyHandle,
+                                         &ValueName)))
+        {
+            break;
+        }
     }
 
     ZwClose(KeyHandle);
 
     ExFreePool(KeyInfo);
+
+    DebugLogBuffer = ExAllocatePool(PagedPool, KdPrintBufferSize);
+    if (DebugLogBuffer != NULL)
+    {
+        DebugLogLength = KdpCopyPrintBuffer(DebugLogBuffer,
+                                            KdPrintBufferSize,
+                                            &RolloverCount);
+        if (DebugLogLength != 0)
+        {
+            DebugLogText = ExAllocatePool(PagedPool,
+                                          (DebugLogLength + 1) * sizeof(WCHAR));
+            if (DebugLogText != NULL)
+            {
+                Status = RtlMultiByteToUnicodeN(DebugLogText,
+                                                DebugLogLength * sizeof(WCHAR),
+                                                &DebugLogUnicodeLength,
+                                                DebugLogBuffer,
+                                                DebugLogLength);
+                if (NT_SUCCESS(Status))
+                {
+                    DebugLogText[DebugLogUnicodeLength / sizeof(WCHAR)] = UNICODE_NULL;
+                }
+                else
+                {
+                    ExFreePool(DebugLogText);
+                    DebugLogText = NULL;
+                }
+            }
+        }
+
+        ExFreePool(DebugLogBuffer);
+    }
+
+    for (f = 0; f < 3; f++)
+    {
+        Status = IopCreateLogFile(FileNames[f]);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("IopCreateLogFile() failed (Status %lx)\n", Status);
+            continue;
+        }
+
+        for (i = 0; i < EntryCount; i++)
+        {
+            Status = IopWriteLogFile(FileNames[f], Entries[i]);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("IopWriteLogFile() failed (Status %lx)\n", Status);
+            }
+        }
+
+        if (DebugLogText != NULL)
+        {
+            Status = IopWriteLogFile(FileNames[f], DebugLogText);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("IopWriteLogFile() failed (Status %lx)\n", Status);
+            }
+        }
+
+        IopWriteLogFile(FileNames[f], NULL);
+    }
+
+    for (i = 0; i < EntryCount; i++)
+    {
+        if (Entries[i] != NULL)
+            ExFreePool(Entries[i]);
+    }
+    ExFreePool(Entries);
+
+    if (DebugLogText != NULL)
+        ExFreePool(DebugLogText);
 
     ExReleaseResourceLite(&IopBootLogResource);
 

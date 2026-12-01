@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    Animation.c
     CloseThemeData.c
     ColorPreference.c
     DrawThemeParentBackground.c

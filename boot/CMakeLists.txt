@@ -1,6 +1,8 @@
 
-if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
+if(ARCH STREQUAL "i386")
     set(FREELDR_HAS_BIOS_BOOT TRUE)
+elseif(ARCH STREQUAL "amd64")
+    option(FREELDR_HAS_BIOS_BOOT "Include Legacy BIOS boot support (FreeLoader)" OFF)
 else()
     set(FREELDR_HAS_BIOS_BOOT FALSE)
 endif()

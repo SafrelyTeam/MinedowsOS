@@ -48,13 +48,20 @@ HRESULT UXTHEME_LoadImage(HTHEME hTheme, int part_id, int state_id, const RECT *
                           BOOL *has_default_transparent_colour, int *image_dpi);
 
 HRESULT MSSTYLES_ReferenceTheme(PTHEME_FILE tf);
-void MSSTYLES_ParseThemeIni(PTHEME_FILE tf);
+void MSSTYLES_ParseThemeIni(PTHEME_FILE tf, BOOL setMetrics);
 #ifdef ENABLE_PNG_SUPPORT
 EXTERN_C
 BOOL
 MSSTYLES_TryLoadPng(
     _In_ HINSTANCE hTheme,
     _In_ LPCWSTR szFile,
+    _In_ LPCWSTR type,
+    _Out_ HBITMAP *phBitmap);
+EXTERN_C
+BOOL
+MSSTYLES_TryLoadPngById(
+    _In_ HINSTANCE hTheme,
+    _In_ ULONG_PTR uId,
     _In_ LPCWSTR type,
     _Out_ HBITMAP *phBitmap);
 EXTERN_C
@@ -102,6 +109,7 @@ typedef struct _DRAW_CONTEXT
     WINDOWINFO wi;
     BOOL Active; /* wi.dwWindowStatus isn't correct for mdi child windows */
     BOOL DarkMode;
+    BOOL DwmFrame;
     HRGN hRgn;
     int CaptionHeight;
 

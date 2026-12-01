@@ -632,6 +632,7 @@ GraphCtrl_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                    graph->BitmapWidth - rcClient.right,
                    0,
                    SRCCOPY);
+            DrawEdge(hdc, &rcClient, EDGE_SUNKEN, BF_RECT);
             EndPaint(hWnd, &ps);
             return 0;
         }

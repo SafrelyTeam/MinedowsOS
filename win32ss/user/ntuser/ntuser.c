@@ -40,6 +40,8 @@ ATOM AtomDwmBackdropNcExtendLeft;
 ATOM AtomDwmBackdropNcExtendRight;
 ATOM AtomDwmBackdropNcExtendBottom;
 ATOM AtomDwmFrameAlpha;
+ATOM AtomDwmBorderColor;
+ATOM AtomDwmNcRenderingPolicy;
 ATOM AtomDwmCaptionClose;
 ATOM AtomDwmCaptionMaximize;
 ATOM AtomDwmCaptionMinimize;
@@ -49,9 +51,22 @@ ATOM AtomDwmSheetOfGlass;
 ATOM AtomDwmCornerRadius;
 ATOM AtomDwmCornerPreference;
 ATOM AtomDwmThemedFrame;
+ATOM AtomDwmLegacyRendering;
+ATOM AtomDwmForcedBasicTheme;
+ATOM AtomDwmForcedLegacyRendering;
+ATOM AtomDwmTransitionsDisabled;
 ATOM AtomDwmTransition;
 ATOM AtomDwmTransitionFromLT;
 ATOM AtomDwmTransitionFromRB;
+ATOM AtomDwmThemeAnimMin;
+ATOM AtomDwmThemeAnimRestore;
+ATOM AtomDwmThemeAnimMove;
+ATOM AtomDwmThemeAnimRestoreMax;
+ATOM AtomDwmThemeAnimOpen;
+ATOM AtomDwmThemeAnimClose;
+ATOM AtomDwmThemeAnimCurve;
+ATOM AtomDwmClosing;
+ATOM AtomDwmCloseInfo[4];
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
@@ -179,6 +194,8 @@ InitUserAtoms(VOID)
     AtomDwmBackdropNcExtendRight = IntAddUserPropertyAtom(DWM_PROP_BACKDROP_NC_EXTEND_RIGHT);
     AtomDwmBackdropNcExtendBottom = IntAddUserPropertyAtom(DWM_PROP_BACKDROP_NC_EXTEND_BOTTOM);
     AtomDwmFrameAlpha = IntAddUserPropertyAtom(DWM_PROP_FRAME_ALPHA);
+    AtomDwmBorderColor = IntAddUserPropertyAtom(DWM_PROP_BORDER_COLOR);
+    AtomDwmNcRenderingPolicy = IntAddUserPropertyAtom(DWM_PROP_NC_RENDERING_POLICY);
     AtomDwmCaptionClose = IntAddUserPropertyAtom(DWM_PROP_CAPTION_CLOSE);
     AtomDwmCaptionMaximize = IntAddUserPropertyAtom(DWM_PROP_CAPTION_MAXIMIZE);
     AtomDwmCaptionMinimize = IntAddUserPropertyAtom(DWM_PROP_CAPTION_MINIMIZE);
@@ -188,9 +205,25 @@ InitUserAtoms(VOID)
     AtomDwmCornerRadius = IntAddUserPropertyAtom(DWM_PROP_CORNER_RADIUS);
     AtomDwmCornerPreference = IntAddUserPropertyAtom(DWM_PROP_WINDOW_CORNER_PREFERENCE);
     AtomDwmThemedFrame = IntAddUserPropertyAtom(DWM_PROP_THEMED_FRAME);
+    AtomDwmLegacyRendering = IntAddUserPropertyAtom(DWM_PROP_LEGACY_RENDERING);
+    AtomDwmForcedBasicTheme = IntAddUserPropertyAtom(DWM_PROP_FORCED_BASIC_THEME);
+    AtomDwmForcedLegacyRendering = IntAddUserPropertyAtom(DWM_PROP_FORCED_LEGACY_RENDERING);
+    AtomDwmTransitionsDisabled = IntAddUserPropertyAtom(DWM_PROP_TRANSITIONS_DISABLED);
     AtomDwmTransition = IntAddUserPropertyAtom(DWM_PROP_TRANSITION);
     AtomDwmTransitionFromLT = IntAddUserPropertyAtom(DWM_PROP_TRANSITION_FROM_LT);
     AtomDwmTransitionFromRB = IntAddUserPropertyAtom(DWM_PROP_TRANSITION_FROM_RB);
+    AtomDwmThemeAnimMin = IntAddUserPropertyAtom(DWM_PROP_THEME_ANIM_MIN);
+    AtomDwmThemeAnimRestore = IntAddUserPropertyAtom(DWM_PROP_THEME_ANIM_RESTORE);
+    AtomDwmThemeAnimMove = IntAddUserPropertyAtom(DWM_PROP_THEME_ANIM_MOVE);
+    AtomDwmThemeAnimRestoreMax = IntAddUserPropertyAtom(DWM_PROP_THEME_ANIM_RESTORE_MAX);
+    AtomDwmThemeAnimOpen = IntAddUserPropertyAtom(DWM_PROP_THEME_ANIM_OPEN);
+    AtomDwmThemeAnimClose = IntAddUserPropertyAtom(DWM_PROP_THEME_ANIM_CLOSE);
+    AtomDwmThemeAnimCurve = IntAddUserPropertyAtom(DWM_PROP_THEME_ANIM_CURVE);
+    AtomDwmClosing = IntAddUserPropertyAtom(DWM_PROP_CLOSING);
+    AtomDwmCloseInfo[0] = IntAddUserPropertyAtom(DWM_PROP_CLOSE_INFO0);
+    AtomDwmCloseInfo[1] = IntAddUserPropertyAtom(DWM_PROP_CLOSE_INFO1);
+    AtomDwmCloseInfo[2] = IntAddUserPropertyAtom(DWM_PROP_CLOSE_INFO2);
+    AtomDwmCloseInfo[3] = IntAddUserPropertyAtom(DWM_PROP_CLOSE_INFO3);
 
     AtomWndObj = IntAddGlobalAtom(L"SysWNDO", TRUE);
     AtomLayer = IntAddGlobalAtom(L"SysLayer", TRUE);

@@ -891,7 +891,7 @@ AppCpuInit:
         KdInitSystem(0, KeLoaderBlock);
 
         /* Check for break-in */
-        if (KdPollBreakIn()) DbgBreakPointWithStatus(DBG_STATUS_CONTROL_C);
+        if (!KdDebuggerNotPresent && KdPollBreakIn()) DbgBreakPointWithStatus(DBG_STATUS_CONTROL_C);
 
         /* Make the lowest page of the boot and double fault stack read-only */
         KiMarkPageAsReadOnly(P0BootStackData);

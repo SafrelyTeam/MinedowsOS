@@ -102,9 +102,9 @@ OslSelectEntry(VOID)
 {
     WCHAR StorePath[OSL_PATH_CHARS] = L"";
     WCHAR Id[BCD_ID_CHARS] = L"";
-    PCWSTR Options;
+    PCWSTR Options, Custom;
     PVOID Store = NULL;
-    ULONG Chars, Size, Count, Default, Start, i;
+    ULONG Chars, Size, Count, Default, Start, CustomChars, i;
 
     Options = FwGetLoadOptions(&Chars);
     if (Options && Chars * sizeof(WCHAR) >= sizeof(BOOT_APPLICATION_PARAMETER_BLOCK))
@@ -137,14 +137,17 @@ OslSelectEntry(VOID)
         }
     }
 
+    Custom = Options ? wcsstr(Options, BM_CUSTOM_OPTIONS) : NULL;
+    CustomChars = Custom ? (ULONG)(Custom - Options) : Chars;
+
     if (Id[0] == UNICODE_NULL)
     {
-        for (i = 0; Options && i < Chars && Options[i] != UNICODE_NULL; i++)
+        for (i = 0; Options && i < CustomChars && Options[i] != UNICODE_NULL; i++)
         {
             if (i != 0 && Options[i - 1] != L' ')
                 continue;
 
-            for (Start = i; i < Chars && Options[i] != UNICODE_NULL && Options[i] != L' '; i++)
+            for (Start = i; i < CustomChars && Options[i] != UNICODE_NULL && Options[i] != L' '; i++)
                 ;
 
             if (Options[Start] == L'{')
@@ -155,6 +158,14 @@ OslSelectEntry(VOID)
                      _wcsnicmp(&Options[Start], BM_STARTUP_OPTION, OSL_STARTUP_PREFIX_CHARS) == 0)
                 OslParseStartup(&Options[Start + OSL_STARTUP_PREFIX_CHARS], i - Start - OSL_STARTUP_PREFIX_CHARS);
         }
+    }
+
+    if (Custom)
+    {
+        Custom += RTL_NUMBER_OF(BM_CUSTOM_OPTIONS) - 1;
+        RtlStringCchCopyW(OslStartup.Options,
+                          RTL_NUMBER_OF(OslStartup.Options),
+                          Custom);
     }
 
     if (StorePath[0] != UNICODE_NULL)
@@ -377,8 +388,16 @@ OslMain(VOID)
         return;
 
     if (!OslGetParameters(Entry, &OslParameters) ||
-        !OslNarrow(SystemRoot, sizeof(SystemRoot) - 1, OslParameters.SystemRoot) ||
-        !OslNarrow(Options, sizeof(Options), OslParameters.LoadOptions))
+        !OslNarrow(SystemRoot, sizeof(SystemRoot) - 1, OslParameters.SystemRoot))
+    {
+        FwPrint(L"The boot entry has no usable OS device, system root or load options.\r\n");
+        return;
+    }
+
+    if (OslStartup.Options[0] != UNICODE_NULL)
+        OslAppendCustomOptions(&OslParameters, OslStartup.Options);
+
+    if (!OslNarrow(Options, sizeof(Options), OslParameters.LoadOptions))
     {
         FwPrint(L"The boot entry has no usable OS device, system root or load options.\r\n");
         return;

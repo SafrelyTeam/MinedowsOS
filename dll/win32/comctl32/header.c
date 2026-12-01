@@ -729,10 +729,8 @@ HEADER_Refresh (HEADER_INFO *infoPtr, HDC hdc)
     hOldFont = SelectObject (hdc, hFont);
 
     /* draw Background */
-    if (infoPtr->uNumItem == 0 && !COMCTL32_IsThemed(infoPtr->hwndSelf)) {
-        hbrBk = GetSysColorBrush(COLOR_3DFACE);
-        FillRect(hdc, &rect, hbrBk);
-    }
+    hbrBk = GetSysColorBrush(COLOR_3DFACE);
+    FillRect(hdc, &rect, hbrBk);
 
     x = rect.left;
     for (i = 0; x <= rect.right && i < infoPtr->uNumItem; i++) {

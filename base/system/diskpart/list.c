@@ -52,7 +52,6 @@ PrintSize(
                 nUnitId,
                 szUnitBuffer, ARRAYSIZE(szUnitBuffer));
 
-    _swprintf(pszOutBuffer, L"%4I64u %-2s", ullSize, szUnitBuffer);
     StringCchPrintfW(pszOutBuffer,
                      ulOutBufferSize,
                      L"%4I64u %-2s", ullSize, szUnitBuffer);
@@ -129,8 +128,8 @@ VOID
 PrintDisk(
     _In_ PDISKENTRY DiskEntry)
 {
-    WCHAR szDiskSizeBuffer[8];
-    WCHAR szFreeSizeBuffer[8];
+    WCHAR szDiskSizeBuffer[16];
+    WCHAR szFreeSizeBuffer[16];
     WCHAR szBuffer[40];
     ULONGLONG DiskSize;
     ULONGLONG FreeSize;
@@ -198,8 +197,8 @@ ListPartition(
     ULONG PartNumber = 1;
     BOOL bPartitionFound = FALSE;
     WCHAR szPartitionTypeBuffer[40];
-    WCHAR szSizeBuffer[8];
-    WCHAR szOffsetBuffer[8];
+    WCHAR szSizeBuffer[16];
+    WCHAR szOffsetBuffer[16];
     INT nPartitionType;
 
     if (CurrentDisk == NULL)
@@ -367,7 +366,7 @@ PrintVolume(
 {
     WCHAR szVolumeTypeBuffer[30];
     WCHAR szInfoBuffer[16];
-    WCHAR szSizeBuffer[8];
+    WCHAR szSizeBuffer[16];
     WCHAR DriveLetterBuffer[2];
     PCWSTR DriveDisplay;
     INT nVolumeType;

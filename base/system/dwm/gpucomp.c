@@ -16,6 +16,7 @@
 #include <reactos/dwmgpuinterop.h>
 
 #include "gpucomp.h"
+#include "settings.h"
 #include "framebuttons.h"
 #include "gpud3d.h"
 #include "presenttrace.h"
@@ -992,11 +993,12 @@ static struct { GLint Owner, Size, Sigma, Opacity, ScreenHeight, Offset, WindowA
 typedef struct _DWM_GPU_MATERIAL_PROGRAM
 {
     GLuint Program;
-    GLint Window, Backdrop, Glass, Whole, PixelAlpha, Premultiplied, UseKey;
-    GLint Opacity, Alpha, Radius, Saturation;
+    GLint Window, Backdrop, Glass, Whole, ProtectContent, PixelAlpha, Premultiplied, UseKey;
+    GLint Opacity, Alpha, Radius, Saturation, FrameAlpha;
     GLint Size, ClientMin, ClientMax;
     GLint CaptureOrigin, CaptureSize, Brush, Colorization, Key;
-    GLint Buttons, FrameKey, FrameClient, FrameButtons;
+    GLint Buttons, FrameKey, FrameClient, FrameButtons, NoModernBorder;
+    GLint ScrollH, ScrollV;
 } DWM_GPU_MATERIAL_PROGRAM;
 static DWM_GPU_MATERIAL_PROGRAM g_materialPrograms[2];
 
@@ -1259,7 +1261,7 @@ DwmGpuComposeLayerMeasured(const DWM_WIN *Window, const BYTE *Pixels,
                           Window->SurfaceId, Client, Window->BaseGlobalShare,
                           Window->BaseWidth, Window->BaseHeight,
                           Window->BasePitch, Error);
-                OutputDebugStringA(Message);
+                DwmDebugOutputA(Message);
                 if (!Client && Error == ERROR_INVALID_HANDLE &&
                     g_composeRetryShare != Window->BaseGlobalShare)
                 {
@@ -1379,11 +1381,16 @@ DwmGpuComposeLayerMeasured(const DWM_WIN *Window, const BYTE *Pixels,
 
     if (Window->BackdropType == DWM_BACKDROP_TRANSIENT ||
         Window->CornerRadius != 0 || (Window->LayerFlags & DWM_LWA_COLORKEY) ||
-        (!Client && (Window->LayerFlags & DWM_WINDOW_FRAME_ALPHA)))
+        (!Client && (Window->LayerFlags &
+                     (DWM_WINDOW_FRAME_ALPHA | DWM_WINDOW_THEMED_FRAME |
+                      DWM_WINDOW_NO_MODERN_BORDER |
+                      DWM_WINDOW_NO_BORDER_COLOR))))
     {
         Result = DwmGpuComposeMaterial(Window,
                                        Slot->Texture,
-                                       !Client && (Window->LayerFlags & DWM_WINDOW_FRAME_ALPHA) != 0,
+                                       !Client && (Window->LayerFlags &
+                                           (DWM_WINDOW_FRAME_ALPHA |
+                                            DWM_WINDOW_THEMED_FRAME)) != 0,
                                        Geometry.Left,
                                        Geometry.Top,
                                        Geometry.Width,
@@ -2528,6 +2535,7 @@ DwmGpuComposeBuildMaterial(DWM_GPU_MATERIAL_PROGRAM *Shader, BOOL Interior)
         MAT_CACHE(Backdrop);
         MAT_CACHE(Glass);
         MAT_CACHE(Whole);
+        MAT_CACHE(ProtectContent);
         MAT_CACHE(PixelAlpha);
         MAT_CACHE(Premultiplied);
         MAT_CACHE(UseKey);
@@ -2535,6 +2543,7 @@ DwmGpuComposeBuildMaterial(DWM_GPU_MATERIAL_PROGRAM *Shader, BOOL Interior)
         MAT_CACHE(Alpha);
         MAT_CACHE(Radius);
         MAT_CACHE(Saturation);
+        MAT_CACHE(FrameAlpha);
         MAT_CACHE(Size);
         MAT_CACHE(ClientMin);
         MAT_CACHE(ClientMax);
@@ -2547,6 +2556,9 @@ DwmGpuComposeBuildMaterial(DWM_GPU_MATERIAL_PROGRAM *Shader, BOOL Interior)
         MAT_CACHE(FrameKey);
         MAT_CACHE(FrameClient);
         MAT_CACHE(FrameButtons);
+        MAT_CACHE(NoModernBorder);
+        MAT_CACHE(ScrollH);
+        MAT_CACHE(ScrollV);
 #undef MAT_CACHE
     }
     return TRUE;
@@ -2650,9 +2662,11 @@ DwmGpuComposeMaterial(const DWM_WIN *Window, GLuint Texture, BOOL Frame,
 {
     RECTL FrameInterior, ButtonBounds = {0, 0, 0, 0};
     ULONG FrameKey = 0;
+    GLfloat FrameAlpha = 1.0f;
     GLuint Buttons = 0;
     BOOL Glass = Window->BackdropType == DWM_BACKDROP_TRANSIENT &&
-                 Window->BackdropRegion != 0 && Window->BackdropOpacity < 255;
+                 Window->BackdropRegion != 0 && Window->BackdropOpacity < 255 &&
+                 (Frame || Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
     LONG Radius = DwmGpuMaterialBlurRadius(Window);
     RECT Capture, Output, Excluded, Parts[5];
     ULONG Count, Index;
@@ -2682,10 +2696,22 @@ DwmGpuComposeMaterial(const DWM_WIN *Window, GLuint Texture, BOOL Frame,
         return FALSE;
 
     DwmFrameInterior(Window, &FrameInterior);
+    DwmFrameButtonBounds(Window, &ButtonBounds);
     if (Frame)
     {
+        const ULONG *Atlas;
+
         FrameKey = DwmFrameKey(Window);
         Buttons = DwmGpuFrameButtons(Window, FrameKey, &ButtonBounds);
+        Atlas = DwmFrameBackgroundImage(Window, FrameKey);
+        if (Atlas != NULL && Window->cx > 0 && Window->cy > 0)
+        {
+            ULONG Pixel = Atlas[(ULONG)(Window->cx / 2)];
+            ULONG Alpha = Pixel >> 24;
+
+            if (Alpha != 0)
+                FrameAlpha = (GLfloat)Alpha / 255.0f;
+        }
     }
     pglActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, Buttons != 0 ? Buttons : Texture);
@@ -2708,14 +2734,23 @@ DwmGpuComposeMaterial(const DWM_WIN *Window, GLuint Texture, BOOL Frame,
             pglUniform1i(Shader->Backdrop, 1);
             pglUniform1i(Shader->Glass, Glass);
             pglUniform1i(Shader->Whole, Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
-            pglUniform1i(Shader->PixelAlpha, !!((Window->BlurFlags & DWM_BLUR_ENABLE) || (Window->LayerFlags & DWM_WINDOW_PREMULTIPLIED_ALPHA)));
+            pglUniform1i(Shader->ProtectContent,
+                         Window->ContentBackdrop && Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
+            pglUniform1i(Shader->PixelAlpha, !!(Window->LayerFlags & DWM_WINDOW_PREMULTIPLIED_ALPHA));
             pglUniform1i(Shader->Premultiplied, !!(Window->LayerFlags & DWM_WINDOW_PREMULTIPLIED_ALPHA));
             pglUniform1i(Shader->UseKey, !!(Window->LayerFlags & DWM_LWA_COLORKEY));
+            pglUniform1i(Shader->NoModernBorder,
+                         !!(Window->LayerFlags &
+                            (DWM_WINDOW_NO_MODERN_BORDER |
+                             DWM_WINDOW_NO_BORDER_COLOR)));
+            pglUniform1i(Shader->ScrollH, !!(Window->LayerFlags & DWM_WINDOW_HSCROLL));
+            pglUniform1i(Shader->ScrollV, !!(Window->LayerFlags & DWM_WINDOW_VSCROLL));
             pglUniform1f(Shader->Opacity, min(Window->BackdropOpacity, 255) / 255.0f);
             pglUniform1f(Shader->Alpha, Alpha);
             pglUniform1f(Shader->Radius, min(Window->CornerRadius,
                           (ULONG)min(Window->cx / 2, Window->cy / 2)));
             pglUniform1f(Shader->Saturation, (100.0f + DWM_MATERIAL_SATURATION) / 100.0f);
+            pglUniform1f(Shader->FrameAlpha, FrameAlpha);
             pglUniform2f(Shader->Size, Window->cx, Window->cy);
             pglUniform2f(Shader->ClientMin, FrameInterior.left, FrameInterior.top);
             pglUniform2f(Shader->ClientMax, FrameInterior.right, FrameInterior.bottom);

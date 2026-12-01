@@ -21,6 +21,7 @@ Graph_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     HDC          hdc;
     PAINTSTRUCT  ps;
     LONG         WindowId;
+    RECT         rcClient;
 
     switch (message)
     {
@@ -100,6 +101,9 @@ Graph_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             Graph_DrawMemUsageHistoryGraph(hdc, hWnd);
             break;
         }
+
+        GetClientRect(hWnd, &rcClient);
+        DrawEdge(hdc, &rcClient, EDGE_SUNKEN, BF_RECT);
 
         EndPaint(hWnd, &ps);
         return 0;

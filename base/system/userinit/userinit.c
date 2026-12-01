@@ -26,12 +26,104 @@
 
 #include "userinit.h"
 #include <userenv.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 #define CMP_MAGIC  0x01234567
 
 /* GLOBALS ******************************************************************/
 
 HINSTANCE hInstance;
+
+static const WCHAR UserinitLoggingKey[] = L"Software\\Microsoft\\Windows\\DWM";
+static const WCHAR UserinitLoggingValue[] = L"DwmLoggingEnabled";
+static DWORD g_userinitLoggingTick;
+static BOOL g_userinitLoggingEnabled;
+static BOOL g_userinitLoggingChecked;
+
+static BOOL
+UserinitReadLoggingSwitch(void)
+{
+    HKEY Key;
+    DWORD Value;
+    DWORD Size;
+    DWORD Type;
+    LONG Error;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, UserinitLoggingKey, 0,
+                          KEY_QUERY_VALUE | KEY_WOW64_64KEY, &Key);
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+    Size = sizeof(Value);
+    Error = RegQueryValueExW(Key, UserinitLoggingValue, NULL, &Type,
+                             (BYTE *)&Value, &Size);
+    RegCloseKey(Key);
+    if (Error != ERROR_SUCCESS || Type != REG_DWORD || Size != sizeof(Value))
+        return FALSE;
+    return Value != 0;
+}
+
+static BOOL
+UserinitLoggingEnabled(void)
+{
+    DWORD Now = GetTickCount();
+
+    if (!g_userinitLoggingChecked || Now - g_userinitLoggingTick >= 1000)
+    {
+        g_userinitLoggingEnabled = UserinitReadLoggingSwitch();
+        g_userinitLoggingTick = Now;
+        g_userinitLoggingChecked = TRUE;
+    }
+    return g_userinitLoggingEnabled;
+}
+
+static HANDLE
+UserinitOpenDebugLog(void)
+{
+    WCHAR Directory[MAX_PATH], Path[MAX_PATH];
+    DWORD DirectoryLength, PathLength;
+
+    DirectoryLength = ExpandEnvironmentStringsW(L"%windir%\\TEMP", Directory,
+                                                sizeof(Directory) / sizeof(Directory[0]));
+    if (DirectoryLength == 0 ||
+        DirectoryLength > sizeof(Directory) / sizeof(Directory[0]))
+        return INVALID_HANDLE_VALUE;
+    PathLength = ExpandEnvironmentStringsW(L"%windir%\\TEMP\\dwm-debug.log", Path,
+                                           sizeof(Path) / sizeof(Path[0]));
+    if (PathLength == 0 ||
+        PathLength > sizeof(Path) / sizeof(Path[0]))
+        return INVALID_HANDLE_VALUE;
+    CreateDirectoryW(Directory, NULL);
+    return CreateFileW(Path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+static void
+UserinitDebugLog(const char *Format, ...)
+{
+    if (!UserinitLoggingEnabled())
+        return;
+
+    va_list Arguments;
+    char Buffer[1024];
+    DWORD Written;
+    HANDLE File;
+    int Length;
+
+    File = UserinitOpenDebugLog();
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    va_start(Arguments, Format);
+    Length = _vsnprintf(Buffer, sizeof(Buffer) - 3, Format, Arguments);
+    va_end(Arguments);
+    if (Length < 0)
+        Length = (int)sizeof(Buffer) - 3;
+    Buffer[Length++] = '\r';
+    Buffer[Length++] = '\n';
+    Buffer[Length] = '\0';
+    WriteFile(File, Buffer, (DWORD)Length, &Written, NULL);
+    CloseHandle(File);
+}
 
 /* FUNCTIONS ****************************************************************/
 
@@ -247,12 +339,33 @@ StartDesktopCompositor(
         return FALSE;
     }
 
+    {
+        HKEY Key;
+        DWORD Value = 0, Size = sizeof(Value), Type = 0;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SOFTWARE\\Microsoft\\Windows\\DWM", 0,
+                          KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS)
+        {
+            if (RegQueryValueExW(Key, L"DwmForceKill", NULL, &Type,
+                                 (LPBYTE)&Value, &Size) == ERROR_SUCCESS &&
+                Type == REG_DWORD && Value == 1)
+            {
+                UserinitDebugLog("DWM is Disabled in: 'HKLM\\\\SOFTWARE\\\\Microsoft\\\\Windows\\\\DWM'");
+                RegCloseKey(Key);
+                return TRUE;
+            }
+            RegCloseKey(Key);
+        }
+    }
+    UserinitDebugLog("userinit: starting desktop compositor");
     if (!StartProcess(DwmPath, pEnvironment))
     {
+        UserinitDebugLog("userinit: desktop compositor failed %u", GetLastError());
         WARN("Failed to start desktop compositor '%s'\n", debugstr_w(DwmPath));
         return FALSE;
     }
 
+    UserinitDebugLog("userinit: desktop compositor launched");
     TRACE("Started desktop compositor '%s'\n", debugstr_w(DwmPath));
     return TRUE;
 }

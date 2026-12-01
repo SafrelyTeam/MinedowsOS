@@ -166,10 +166,12 @@ typedef struct _BM_ENTRY
 
 #define BM_FILE_NAME_CHARS 64
 #define BM_STARTUP_OPTION  L"STARTUP="
+#define BM_CUSTOM_OPTIONS  L"CUSTOPTS="
 
 typedef struct _BM_STARTUP
 {
     ULONG Profile;
+    WCHAR Options[BM_LOAD_OPTIONS_CHARS];
 } BM_STARTUP, *PBM_STARTUP;
 
 typedef struct _OSL_PARAMETERS
@@ -204,6 +206,7 @@ BmGetDescription(
 BOOLEAN
 BmChooseStartupSettings(
     _In_ BOOLEAN Graphical,
+    _In_ PBM_ENTRY Entry,
     _Out_ PBM_STARTUP Startup);
 
 struct _UI_IMAGE;
@@ -217,3 +220,8 @@ BOOLEAN
 OslGetParameters(
     _In_ PBM_ENTRY Entry,
     _Out_ POSL_PARAMETERS Parameters);
+
+VOID
+OslAppendCustomOptions(
+    _Inout_ POSL_PARAMETERS Parameters,
+    _In_ PCWSTR Options);

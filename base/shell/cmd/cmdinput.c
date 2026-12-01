@@ -195,6 +195,41 @@ BOOL ReadCommand(LPTSTR str, INT maxlen, BOOL bMore)
         bReturn = FALSE;
         ConInKey (&ir);
 
+        if (ir.EventType == WINDOW_BUFFER_SIZE_EVENT)
+        {
+            CONSOLE_SCREEN_BUFFER_INFO NewCsbi;
+
+            if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &NewCsbi))
+            {
+                SHORT dx = NewCsbi.dwCursorPosition.X - curx;
+                SHORT dy = NewCsbi.dwCursorPosition.Y - cury;
+
+                maxx = NewCsbi.dwSize.X;
+                maxy = NewCsbi.dwSize.Y;
+                if (maxx > 0)
+                {
+                    INT old_offset = (INT)(orgy * maxx + orgx);
+                    INT new_offset = old_offset;
+                    INT cur_offset = (INT)(cury * maxx + curx);
+
+                    if (new_offset > cur_offset)
+                        new_offset = cur_offset;
+
+                    orgx = (SHORT)(new_offset % maxx);
+                    orgy = (SHORT)(new_offset / maxx);
+                }
+
+                curx = (SHORT)(orgx + dx);
+                cury = (SHORT)(orgy + dy);
+                if (curx < 0) curx = 0;
+                if (cury < 0) cury = 0;
+                if (curx >= maxx) curx = maxx - 1;
+                if (cury >= maxy) cury = maxy - 1;
+            }
+
+            continue;
+        }
+
         dwControlKeyState = ir.Event.KeyEvent.dwControlKeyState;
 
         if (dwControlKeyState &

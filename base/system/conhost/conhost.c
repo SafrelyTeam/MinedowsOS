@@ -1633,9 +1633,7 @@ static NTSTATUS process_console_input( struct console *console )
             }
         }
 
-        ctx->insert_mode = ((console->mode & (ENABLE_INSERT_MODE | ENABLE_EXTENDED_FLAGS)) ==
-                            (ENABLE_INSERT_MODE | ENABLE_EXTENDED_FLAGS))
-            ^ ctx->insert_key;
+        ctx->insert_mode = ((console->mode & ENABLE_INSERT_MODE) != 0) ^ ctx->insert_key;
 
         if (func) func( console );
         else if (ir.Event.KeyEvent.uChar.UnicodeChar)
@@ -2241,6 +2239,9 @@ NTSTATUS change_screen_buffer_size( struct screen_buffer *screen_buffer, int new
     screen_buffer->data   = new_data;
     screen_buffer->width  = new_width;
     screen_buffer->height = new_height;
+
+    clear_window_selection( screen_buffer->console );
+
     return STATUS_SUCCESS;
 }
 
@@ -2456,6 +2457,8 @@ done:
         if (*targets[i].y >= height) *targets[i].y = height - 1;
         if (*targets[i].x >= new_width) *targets[i].x = new_width - 1;
     }
+
+    clear_window_selection( screen_buffer->console );
     return TRUE;
 }
 #endif

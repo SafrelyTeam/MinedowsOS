@@ -17,6 +17,9 @@ DwmFrameKey(const DWM_WIN *Window);
 const ULONG *
 DwmFrameButtonImage(const DWM_WIN *Window, ULONG Button, ULONG Background);
 
+const ULONG *
+DwmFrameBackgroundImage(const DWM_WIN *Window, ULONG Background);
+
 VOID
 DwmFrameInterior(const DWM_WIN *Window, RECTL *Interior);
 
@@ -28,6 +31,15 @@ DwmFrameButtonBounds(const DWM_WIN *Window, RECTL *Bounds);
 
 ULONG *
 DwmFrameButtonAtlas(const DWM_WIN *Window, ULONG Background, RECTL *Bounds);
+
+VOID
+DwmReloadThemedFrames(VOID);
+
+VOID
+DwmRequestThemeFrameReload(VOID);
+
+BOOL
+DwmApplyThemeFrameReload(VOID);
 
 #ifdef __cplusplus
 }

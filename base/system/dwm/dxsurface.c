@@ -16,6 +16,7 @@
 #include <reactos/dwmframe.h>
 
 #include "dxsurface.h"
+#include "settings.h"
 
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
@@ -218,7 +219,7 @@ DwmDxDropView(DWM_DX_VIEW *View)
             Status != STATUS_GRAPHICS_ALLOCATION_CLOSED &&
             Status != STATUS_GRAPHICS_INVALID_ALLOCATION_HANDLE)
         {
-            OutputDebugStringA(
+            DwmDebugOutputA(
                 "DWM: cached shared surface close failed; retrying\n");
             return FALSE;
         }

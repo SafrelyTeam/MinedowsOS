@@ -32,7 +32,6 @@ typedef ULONGLONG (WINAPI *PFGETTICKCOUNT64)(VOID);
 
 static PIMGINFO pImgInfo;
 static const BLENDFUNCTION BlendFunc = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-static HMODULE hKernel32Vista = NULL;
 static PFGETTICKCOUNT64 pGetTickCount64 = NULL;
 static WCHAR szUptimeFormat[64];
 
@@ -741,17 +740,7 @@ static VOID InitSystemUptime(HWND hwndDlg)
     /* Load required DLLs */
     hKernel32 = GetModuleHandleW(L"kernel32.dll");
     if (hKernel32)
-    {
         pGetTickCount64 = (PFGETTICKCOUNT64)GetProcAddress(hKernel32, "GetTickCount64");
-        if (!pGetTickCount64)
-        {
-            hKernel32Vista = LoadLibraryW(L"kernel32_vista.dll");
-            if (hKernel32Vista)
-            {
-                pGetTickCount64 = (PFGETTICKCOUNT64)GetProcAddress(hKernel32Vista, "GetTickCount64");
-            }
-        }
-    }
 
     /* Show system uptime and set update timer */
     GetSystemUptime(hwndDlg);
@@ -786,11 +775,6 @@ INT_PTR CALLBACK GeneralPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM 
         case WM_DESTROY:
         {
             KillTimer(hwndDlg, ID_SYSUPTIME_UPDATE_TIMER);
-
-            if (hKernel32Vista)
-            {
-                FreeLibrary(hKernel32Vista);
-            }
 
             HeapFree(GetProcessHeap(), 0, pImgInfo);
             break;

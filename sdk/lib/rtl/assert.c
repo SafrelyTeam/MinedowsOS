@@ -27,9 +27,12 @@ RtlAssert(IN PVOID FailedAssertion,
 {
     CHAR Action[2];
     CONTEXT Context;
+    PVOID Callers[16];
+    ULONG CallerCount, i;
 
     /* Capture caller's context for the debugger */
     RtlCaptureContext(&Context);
+    CallerCount = RtlWalkFrameChain(Callers, RTL_NUMBER_OF(Callers), 0);
 
     /* Enter prompt loop */
     for (;;)
@@ -41,6 +44,17 @@ RtlAssert(IN PVOID FailedAssertion,
                  (PSTR)FailedAssertion,
                  (PSTR)FileName,
                  LineNumber);
+        if (CallerCount > 1)
+        {
+            DbgPrint("***   Caller return addresses:");
+            for (i = 1; i < CallerCount; i++)
+                DbgPrint(" %p", Callers[i]);
+            DbgPrint("\n");
+        }
+        else
+        {
+            DbgPrint("***   Caller stack unavailable\n");
+        }
 
         /* Check for reactos specific flag (set by rosautotest) */
         if (RtlGetNtGlobalFlags() & FLG_DISABLE_DEBUG_PROMPTS)

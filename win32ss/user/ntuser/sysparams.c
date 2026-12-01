@@ -561,7 +561,9 @@ SpiUpdatePerUserSystemParameters(VOID)
                        sizeof(gawcHighContrastScheme) - sizeof(WCHAR));
     gspv.highcontrast.lpszDefaultScheme = gawcHighContrastScheme;
     gspv.animationinfo.cbSize = sizeof(ANIMATIONINFO);
-    gspv.animationinfo.iMinAnimate = !!SpiLoadInt(KEY_METRIC, VAL_MINANIMATE, TRUE);
+    gspv.animationinfo.iMinAnimate = SpiLoadInt(KEY_METRIC, VAL_MINANIMATE, 2);
+    if (gspv.animationinfo.iMinAnimate < 0) gspv.animationinfo.iMinAnimate = 0;
+    if (gspv.animationinfo.iMinAnimate > 2) gspv.animationinfo.iMinAnimate = 2;
 
     g_bWindowSnapEnabled = SpiLoadInt(KEY_DESKTOP, VAL_SNAP_ENABLED, TRUE);
     gspv.bDockMoving = SpiLoadInt(KEY_DESKTOP, VAL_SNAP_DOCKMOVING, TRUE);
@@ -1851,10 +1853,11 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
             if (!SpiSet(&Animation, pvParam, sizeof(Animation), fl))
                 return 0;
-            Animation.iMinAnimate = !!Animation.iMinAnimate;
+            if (Animation.iMinAnimate < 0) Animation.iMinAnimate = 0;
+            if (Animation.iMinAnimate > 2) Animation.iMinAnimate = 2;
             if (fl & SPIF_UPDATEINIFILE)
             {
-                Value[0] = Animation.iMinAnimate ? L'1' : L'0';
+                Value[0] = (WCHAR)(L'0' + Animation.iMinAnimate);
                 Value[1] = UNICODE_NULL;
                 if (!RegWriteUserSetting(KEY_METRIC, VAL_MINANIMATE, REG_SZ, Value, sizeof(Value)))
                 {

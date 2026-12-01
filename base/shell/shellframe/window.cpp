@@ -102,12 +102,9 @@ FrameWindow::ApplyFrameAttributes()
     BOOL glass = !m_Theme.IsHighContrast() && IsAppThemed();
     MARGINS margins = { glass ? GlassWidth() : 0, 0, glass ? GlassTop() : 0, 0 };
 #endif
-    DWORD corner = 2;
-
     m_GlassWidth = GlassWidth();
     m_GlassTop = GlassTop();
     DwmExtendFrameIntoClientArea(m_hwnd, &margins);
-    DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
 }
 
 BOOL

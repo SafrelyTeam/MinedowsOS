@@ -762,6 +762,12 @@ static void UXTHEME_ApplyLiquidProperties(HWND hwnd, LPCWSTR classList,
 
     if (!IsWindow(hwnd) || GetAncestor(hwnd, GA_ROOT) != hwnd)
         return;
+    if (GetPropW(hwnd, DWM_PROP_LEGACY_RENDERING) ||
+        GetPropW(hwnd, DWM_PROP_FORCED_LEGACY_RENDERING))
+    {
+        UXTHEME_ClearLiquidProperties(hwnd, DWM_BACKDROP_REGION_WINDOW);
+        return;
+    }
     if (flags & OTD_NONCLIENT)
     {
         role = L"NonClient";
@@ -1167,15 +1173,17 @@ HRESULT WINAPI GetThemeDocumentationProperty(LPCWSTR pszThemeName,
     /* If loading from string resource failed, try getting it from the theme.ini */
     if(FAILED(hr)) {
         PUXINI_FILE uf = MSSTYLES_GetThemeIni(pt);
-        if(UXINI_FindSection(uf, L"documentation")) {
-            LPCWSTR lpValue;
-            DWORD dwLen;
-            if(UXINI_FindValue(uf, pszPropertyName, &lpValue, &dwLen)) {
-                lstrcpynW(pszValueBuff, lpValue, min(dwLen+1,cchMaxValChars));
-                hr = S_OK;
+        if(uf != NULL) {
+            if(UXINI_FindSection(uf, L"documentation")) {
+                LPCWSTR lpValue;
+                DWORD dwLen;
+                if(UXINI_FindValue(uf, pszPropertyName, &lpValue, &dwLen)) {
+                    lstrcpynW(pszValueBuff, lpValue, min(dwLen+1,cchMaxValChars));
+                    hr = S_OK;
+                }
             }
+            UXINI_CloseINI(uf);
         }
-        UXINI_CloseINI(uf);
     }
 
     MSSTYLES_CloseThemeFile(pt);

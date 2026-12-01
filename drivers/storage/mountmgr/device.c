@@ -428,13 +428,57 @@ ProcessSuggestedDriveLetters(IN PDEVICE_EXTENSION DeviceExtension)
     }
 }
 
+static
+BOOLEAN
+MountMgrAssignNextDriveNumber(IN PDEVICE_EXTENSION DeviceExtension,
+                              IN PDEVICE_INFORMATION DeviceInformation)
+{
+    NTSTATUS Status;
+    ULONG Number;
+    ULONG NumberChars;
+    PLIST_ENTRY NextEntry;
+    PSYMLINK_INFORMATION SymlinkInformation;
+    UNICODE_STRING DriveNumber;
+    BOOLEAN Assigned = FALSE;
+
+    for (NextEntry = DeviceInformation->SymbolicLinksListHead.Flink;
+         NextEntry != &(DeviceInformation->SymbolicLinksListHead);
+         NextEntry = NextEntry->Flink)
+    {
+        SymlinkInformation = CONTAINING_RECORD(NextEntry, SYMLINK_INFORMATION, SymbolicLinksListEntry);
+        if (MountMgrIsDriveNumber(&SymlinkInformation->Name, &NumberChars))
+            return TRUE;
+    }
+
+    for (Number = 0; Number != 0xFFFFFFFF; Number++)
+    {
+        Status = MountMgrBuildDriveNumberName(&DriveNumber, Number);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        Status = MountMgrCreatePointWorker(DeviceExtension, &DriveNumber, &DeviceInformation->DeviceName);
+        FreePool(DriveNumber.Buffer);
+        if (NT_SUCCESS(Status))
+        {
+            Assigned = TRUE;
+            break;
+        }
+
+        if (Status != STATUS_OBJECT_NAME_COLLISION)
+            break;
+    }
+
+    return Assigned;
+}
+
 /*
  * @implemented
  */
 NTSTATUS
 MountMgrNextDriveLetterWorker(IN PDEVICE_EXTENSION DeviceExtension,
                               IN PUNICODE_STRING DeviceName,
-                              OUT PMOUNTMGR_DRIVE_LETTER_INFORMATION DriveLetterInfo)
+                              OUT PMOUNTMGR_DRIVE_LETTER_INFORMATION DriveLetterInfo,
+                              IN BOOLEAN UseNumericFallback)
 {
     NTSTATUS Status;
     UCHAR DriveLetter;
@@ -597,6 +641,13 @@ MountMgrNextDriveLetterWorker(IN PDEVICE_EXTENSION DeviceExtension,
     /* We failed setting a letter */
     if (DriveLetterInfo->CurrentDriveLetter > L'Z')
     {
+        if (UseNumericFallback && MountMgrAssignNextDriveNumber(DeviceExtension, DeviceInformation))
+        {
+            DriveLetterInfo->DriveLetterWasAssigned = FALSE;
+            DriveLetterInfo->CurrentDriveLetter = 0;
+            goto Release;
+        }
+
         DriveLetterInfo->DriveLetterWasAssigned = FALSE;
         DriveLetterInfo->CurrentDriveLetter = 0;
 
@@ -651,7 +702,8 @@ MountMgrNextDriveLetter(IN PDEVICE_EXTENSION DeviceExtension,
     DeviceName.MaximumLength = DriveLetterTarget->DeviceNameLength;
 
     Status = MountMgrNextDriveLetterWorker(DeviceExtension, &DeviceName,
-                                           &DriveLetterInformation);
+                                           &DriveLetterInformation,
+                                           FALSE);
     if (NT_SUCCESS(Status))
     {
         *(PMOUNTMGR_DRIVE_LETTER_INFORMATION)Irp->AssociatedIrp.SystemBuffer =
@@ -770,7 +822,8 @@ MountMgrAssignDriveLetters(IN PDEVICE_EXTENSION DeviceExtension)
         {
             MountMgrNextDriveLetterWorker(DeviceExtension,
                                           &(DeviceInformation->DeviceName),
-                                          &DriveLetterInformation);
+                                          &DriveLetterInformation,
+                                          TRUE);
         }
 
         /* If it's the system volume */
@@ -795,7 +848,8 @@ MountMgrAssignDriveLetters(IN PDEVICE_EXTENSION DeviceExtension)
 
                 MountMgrNextDriveLetterWorker(DeviceExtension,
                                               &(DeviceInformation->DeviceName),
-                                              &DriveLetterInformation);
+                                              &DriveLetterInformation,
+                                              TRUE);
 
                 /* And re-disable automount */
                 DeviceExtension->NoAutoMount = TRUE;
@@ -1142,33 +1196,6 @@ MountMgrValidateBackPointer(IN PASSOCIATED_DEVICE_ENTRY AssociatedDeviceEntry,
     FreePool(ReparseData);
     *Invalid = TRUE;
     return STATUS_SUCCESS;
-}
-
-static
-BOOLEAN
-MountMgrIsDriveNumber(
-    _In_ PUNICODE_STRING SymbolicLinkName,
-    _Out_ PULONG NumberChars)
-{
-    static const WCHAR Prefix[] = L"\\DosDevices\\";
-    ULONG LinkChars;
-    ULONG Index;
-
-    LinkChars = SymbolicLinkName->Length / sizeof(WCHAR);
-    if (LinkChars <= ARRAYSIZE(Prefix) ||
-        _wcsnicmp(SymbolicLinkName->Buffer, Prefix, ARRAYSIZE(Prefix) - 1) != 0 ||
-        SymbolicLinkName->Buffer[LinkChars - 1] != L':')
-        return FALSE;
-
-    *NumberChars = LinkChars - (ARRAYSIZE(Prefix) - 1) - 1;
-    for (Index = 0; Index < *NumberChars; Index++)
-    {
-        WCHAR Digit = SymbolicLinkName->Buffer[ARRAYSIZE(Prefix) - 1 + Index];
-        if (Digit < L'0' || Digit > L'9')
-            return FALSE;
-    }
-
-    return *NumberChars != 0;
 }
 
 NTSTATUS

@@ -34,6 +34,13 @@ WINE_DEFAULT_DEBUG_CHANNEL(console);
 
 #define WM_UPDATE_CONFIG  (WM_USER + 1)
 
+#define CONSOLE_OPACITY_MIN     76
+#define CONSOLE_OPACITY_MAX     255
+#define CONSOLE_OPACITY_DEFAULT 192
+
+#define CONSOLE_OPACITY_PERCENT_MIN 30
+#define CONSOLE_OPACITY_PERCENT_MAX 100
+
 enum update_state
 {
     UPDATE_NONE,
@@ -78,6 +85,9 @@ struct console_window
 #ifdef __REACTOS__
     COLORREF          backdrop;
     BOOL              backdrop_set;
+    DWORD             backdrop_opacity;
+    DWORD             opacity;
+    BOOL              use_legacy_rendering;
     WCHAR            *title;
     BOOL              title_pending;
     BOOL              size_from_window;
@@ -106,6 +116,8 @@ struct console_config
     COORD         win_pos;        /* position (in cells) of visible part of screen buffer in window */
     unsigned int  edition_mode;   /* edition mode flavor while line editing */
     unsigned int  close_on_exit;  /* whether conhost closes when all children have terminated */
+    unsigned int  opacity;
+    unsigned int  use_legacy_rendering;
     unsigned int  font_pitch_family;
     unsigned int  font_weight;
     WCHAR         face_name[LF_FACESIZE];
@@ -115,7 +127,7 @@ static const char *debugstr_config( const struct console_config *config )
 {
     return wine_dbg_sprintf( "cell=(%u,%u) cursor=(%d,%d) attr=%02x pop-up=%02x font=%s/%u/%u "
                              "hist=%u/%d flags=%c%c msk=%08x sb=(%u,%u) win=(%u,%u)x(%u,%u) edit=%u "
-                             "close_on_exit=%u",
+                             "close_on_exit=%u opacity=%u legacy=%u",
                              config->cell_width, config->cell_height, config->cursor_size,
                              config->cursor_visible, config->attr, config->popup_attr,
                              wine_dbgstr_w(config->face_name), config->font_pitch_family,
@@ -125,7 +137,8 @@ static const char *debugstr_config( const struct console_config *config )
                              config->quick_edit ? 'Q' : 'q',
                              config->menu_mask, config->sb_width, config->sb_height,
                              config->win_pos.X, config->win_pos.Y, config->win_width,
-                             config->win_height, config->edition_mode, config->close_on_exit );
+                             config->win_height, config->edition_mode, config->close_on_exit,
+                             config->opacity, config->use_legacy_rendering );
 }
 
 static const char *debugstr_logfont( const LOGFONTW *lf, unsigned int ft )
@@ -156,6 +169,26 @@ static const char *debugstr_textmetric( const TEXTMETRICW *tm, unsigned int ft )
                                  tm->tmCharSet );
 }
 
+static DWORD clamp_opacity( DWORD opacity )
+{
+    if (opacity < CONSOLE_OPACITY_MIN) return CONSOLE_OPACITY_MIN;
+    if (opacity > CONSOLE_OPACITY_MAX) return CONSOLE_OPACITY_MAX;
+    return opacity;
+}
+
+static DWORD opacity_to_percent( DWORD opacity )
+{
+    opacity = clamp_opacity( opacity );
+    return (opacity * CONSOLE_OPACITY_PERCENT_MAX + 127) / CONSOLE_OPACITY_MAX;
+}
+
+static DWORD percent_to_opacity( DWORD percent )
+{
+    if (percent < CONSOLE_OPACITY_PERCENT_MIN) percent = CONSOLE_OPACITY_PERCENT_MIN;
+    if (percent > CONSOLE_OPACITY_PERCENT_MAX) percent = CONSOLE_OPACITY_PERCENT_MAX;
+    return MulDiv( percent, CONSOLE_OPACITY_MAX, CONSOLE_OPACITY_PERCENT_MAX );
+}
+
 /* read the basic configuration from any console key or subkey */
 static void load_registry_key( HKEY key, struct console_config *config )
 {
@@ -165,6 +198,14 @@ static void load_registry_key( HKEY key, struct console_config *config )
     count = sizeof(val);
     if (!RegQueryValueExW( key, L"CloseOnExit", 0, &type, (BYTE *)&val, &count ))
         config->close_on_exit = val;
+
+    count = sizeof(val);
+    if (!RegQueryValueExW( key, L"UseLegacyRendering", 0, &type, (BYTE *)&val, &count ))
+        config->use_legacy_rendering = val != 0;
+
+    count = sizeof(val);
+    if (!RegQueryValueExW( key, L"WindowsAlpha", 0, &type, (BYTE *)&val, &count ))
+        config->opacity = clamp_opacity( val );
 
     for (i = 0; i < ARRAY_SIZE(config->color_map); i++)
     {
@@ -217,7 +258,8 @@ static void load_registry_key( HKEY key, struct console_config *config )
         config->history_mode = val;
 
     count = sizeof(val);
-    if (!RegQueryValueExW( key, L"wszInsertMode", 0, &type, (BYTE *)&val, &count ))
+    if (!RegQueryValueExW( key, L"InsertMode", 0, &type, (BYTE *)&val, &count ) ||
+        !RegQueryValueExW( key, L"wszInsertMode", 0, &type, (BYTE *)&val, &count ))
         config->insert_mode = val;
 
     count = sizeof(val);
@@ -298,6 +340,8 @@ static void load_config( const WCHAR *key_name, struct console_config *config )
     config->win_pos.Y    = 0;
     config->edition_mode = 0;
     config->close_on_exit= 1;
+    config->opacity = CONSOLE_OPACITY_DEFAULT;
+    config->use_legacy_rendering = 0;
 
     /* Load default console settings */
     if (!RegOpenKeyW( HKEY_CURRENT_USER, L"Console", &key ))
@@ -331,6 +375,18 @@ static void save_registry_key( HKEY key, const struct console_config *config, BO
     {
         val = config->close_on_exit;
         RegSetValueExW( key, L"CloseOnExit", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
+    }
+
+    if (save_all || config->use_legacy_rendering != default_config.use_legacy_rendering)
+    {
+        val = config->use_legacy_rendering;
+        RegSetValueExW( key, L"UseLegacyRendering", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
+    }
+
+    if (save_all || config->opacity != default_config.opacity)
+    {
+        val = config->opacity;
+        RegSetValueExW( key, L"WindowsAlpha", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
     }
 
     for (i = 0; i < ARRAY_SIZE(config->color_map); i++)
@@ -660,11 +716,22 @@ static void update_content_backdrop( struct console *console )
     COLORREF fill;
 
     if (!console->win || !console->active) return;
+
+    if (console->window->use_legacy_rendering)
+    {
+        DwmSettingsClearContentBackdrop( console->win );
+        console->window->backdrop_set = FALSE;
+        console->window->backdrop_opacity = 0;
+        return;
+    }
+
     fill = console->active->color_map[(console->active->attr >> 4) & 0x0f];
-    if (console->window->backdrop_set && console->window->backdrop == fill) return;
-    if (DwmSettingsSetContentBackdrop( console->win, fill, 192 ))
+    if (console->window->backdrop_set && console->window->backdrop == fill &&
+        console->window->backdrop_opacity == console->window->opacity) return;
+    if (DwmSettingsSetContentBackdrop( console->win, fill, console->window->opacity ))
     {
         console->window->backdrop = fill;
+        console->window->backdrop_opacity = console->window->opacity;
         console->window->backdrop_set = TRUE;
     }
 }
@@ -1499,6 +1566,7 @@ static void clear_selection( struct console *console )
     update_selection( console, 0 );
     console->window->in_selection = FALSE;
     console->window->selection_mark = FALSE;
+    console->window->selection_moved = FALSE;
 }
 
 static void start_selection( struct console *console, COORD c, BOOL block )
@@ -1645,6 +1713,8 @@ static void handle_selection_key( struct console *console, BOOL down, WPARAM wpa
             console->window->in_selection = FALSE;
             update_selection( console, 0 );
             copy_selection( console );
+            console->window->selection_mark = FALSE;
+            console->window->selection_moved = FALSE;
             return;
         case VK_RIGHT:
             c1 = console->window->selection_start;
@@ -1808,11 +1878,20 @@ struct dialog_info
     HWND                   dialog;      /* handle to active propsheet */
 };
 
+static void set_opacity_text( HWND dialog, DWORD percent )
+{
+    WCHAR text[16];
+
+    wsprintfW( text, L"%u%%", percent );
+    SetDlgItemTextW( dialog, IDC_OPT_OPACITY_TEXT, text );
+}
+
 /* dialog proc for the option property sheet */
 static INT_PTR WINAPI option_dialog_proc( HWND dialog, UINT msg, WPARAM wparam, LPARAM lparam )
 {
     struct dialog_info *di;
     unsigned int idc;
+    BOOL legacy;
 
     switch (msg)
     {
@@ -1822,6 +1901,11 @@ static INT_PTR WINAPI option_dialog_proc( HWND dialog, UINT msg, WPARAM wparam, 
         SetWindowLongPtrW( dialog, DWLP_USER, (LONG_PTR)di );
 
         SendMessageW( GetDlgItem( dialog, IDC_OPT_HIST_SIZE_UD ), UDM_SETRANGE, 0, MAKELPARAM(500, 0) );
+        SendDlgItemMessageW( dialog, IDC_OPT_OPACITY_TRACK, TBM_SETRANGE, TRUE,
+                             MAKELPARAM(CONSOLE_OPACITY_PERCENT_MIN, CONSOLE_OPACITY_PERCENT_MAX) );
+        SendDlgItemMessageW( dialog, IDC_OPT_OPACITY_TRACK, TBM_SETPOS, TRUE,
+                             opacity_to_percent( di->config.opacity ) );
+        set_opacity_text( dialog, opacity_to_percent( di->config.opacity ) );
 
         if (di->config.cursor_size <= 25)       idc = IDC_OPT_CURSOR_SMALL;
         else if (di->config.cursor_size <= 50)  idc = IDC_OPT_CURSOR_MEDIUM;
@@ -1839,9 +1923,26 @@ static INT_PTR WINAPI option_dialog_proc( HWND dialog, UINT msg, WPARAM wparam, 
                              (di->config.menu_mask & MK_SHIFT) ? BST_CHECKED : BST_UNCHECKED, 0 );
         SendDlgItemMessageW( dialog, IDC_OPT_QUICK_EDIT, BM_SETCHECK,
                              (di->config.quick_edit) ? BST_CHECKED : BST_UNCHECKED, 0 );
+        legacy = di->config.use_legacy_rendering != 0;
+        SendDlgItemMessageW( dialog, IDC_OPT_LEGACY_RENDER, BM_SETCHECK,
+                             legacy ? BST_CHECKED : BST_UNCHECKED, 0 );
+        EnableWindow( GetDlgItem( dialog, IDC_OPT_OPACITY_TRACK ), !legacy );
+        EnableWindow( GetDlgItem( dialog, IDC_OPT_OPACITY_TEXT ), !legacy );
         return FALSE; /* because we set the focus */
 
     case WM_COMMAND:
+        if (LOWORD(wparam) == IDC_OPT_LEGACY_RENDER && HIWORD(wparam) == BN_CLICKED)
+        {
+            legacy = IsDlgButtonChecked( dialog, IDC_OPT_LEGACY_RENDER ) == BST_CHECKED;
+            EnableWindow( GetDlgItem( dialog, IDC_OPT_OPACITY_TRACK ), !legacy );
+            EnableWindow( GetDlgItem( dialog, IDC_OPT_OPACITY_TEXT ), !legacy );
+        }
+        break;
+
+    case WM_HSCROLL:
+        if ((HWND)lparam == GetDlgItem( dialog, IDC_OPT_OPACITY_TRACK ))
+            set_opacity_text( dialog,
+                              SendDlgItemMessageW( dialog, IDC_OPT_OPACITY_TRACK, TBM_GETPOS, 0, 0 ) );
         break;
 
     case WM_NOTIFY:
@@ -1890,6 +1991,12 @@ static INT_PTR WINAPI option_dialog_proc( HWND dialog, UINT msg, WPARAM wparam, 
 
             val = (IsDlgButtonChecked( dialog, IDC_OPT_QUICK_EDIT ) & BST_CHECKED) != 0;
             di->config.quick_edit = val;
+
+            val = (IsDlgButtonChecked( dialog, IDC_OPT_LEGACY_RENDER ) & BST_CHECKED) != 0;
+            di->config.use_legacy_rendering = val;
+
+            val = SendDlgItemMessageW( dialog, IDC_OPT_OPACITY_TRACK, TBM_GETPOS, 0, 0 );
+            di->config.opacity = percent_to_opacity( val );
 
             SetWindowLongPtrW( dialog, DWLP_MSGRESULT, PSNRET_NOERROR );
             return TRUE;
@@ -2308,6 +2415,8 @@ static INT_PTR WINAPI config_dialog_proc( HWND dialog, UINT msg, WPARAM wparam, 
 
 static void apply_config( struct console *console, const struct console_config *config )
 {
+    BOOL old_legacy;
+
     if (console->active->width != config->sb_width || console->active->height != config->sb_height)
         change_screen_buffer_size( console->active, config->sb_width, config->sb_height );
 
@@ -2318,6 +2427,26 @@ static void apply_config( struct console *console, const struct console_config *
     else console->mode &= ~ENABLE_QUICK_EDIT_MODE;
 #endif
     console->window->close_on_exit = config->close_on_exit;
+    old_legacy = console->window->use_legacy_rendering;
+    console->window->use_legacy_rendering = config->use_legacy_rendering;
+    console->window->opacity = clamp_opacity( config->opacity );
+
+    if (old_legacy != console->window->use_legacy_rendering)
+    {
+        if (console->window->use_legacy_rendering)
+        {
+            SetPropW( console->win, DWM_PROP_LEGACY_RENDERING, (HANDLE)1 );
+            RemovePropW( console->win, DWM_PROP_THEMED_FRAME );
+        }
+        else
+        {
+            RemovePropW( console->win, DWM_PROP_LEGACY_RENDERING );
+            SendMessageW( console->win, WM_THEMECHANGED, TRUE, 0 );
+        }
+        SetWindowPos( console->win, NULL, 0, 0, 0, 0,
+                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE );
+        InvalidateRect( console->win, NULL, TRUE );
+    }
 
     console->edition_mode = config->edition_mode;
     console->history_mode = config->history_mode;
@@ -2388,13 +2517,14 @@ static void current_config( struct console *console, struct console_config *conf
     config->menu_mask     = console->window->menu_mask;
     config->quick_edit    = console->window->quick_edit;
     config->close_on_exit = console->window->close_on_exit;
+    config->use_legacy_rendering = console->window->use_legacy_rendering;
+    config->opacity = console->window->opacity;
 
     config->edition_mode = console->edition_mode;
     config->history_mode = console->history_mode;
     config->history_size = console->history_size;
 
-    config->insert_mode = (console->mode & (ENABLE_INSERT_MODE|ENABLE_EXTENDED_FLAGS)) ==
-        (ENABLE_INSERT_MODE|ENABLE_EXTENDED_FLAGS);
+    config->insert_mode = (console->mode & ENABLE_INSERT_MODE) != 0;
 
     config->cursor_size = console->active->cursor_size;
     config->cursor_visible = console->active->cursor_visible;
@@ -3206,6 +3336,14 @@ void update_window_title( struct console *console )
     if (console->window->title_pending) return;
     console->window->title_pending = TRUE;
     SetTimer( console->win, TITLE_TIMER, TITLE_TIMER_DELAY, NULL );
+}
+
+void clear_window_selection( struct console *console )
+{
+    if (!console->window || !console->window->in_selection) return;
+    console->window->in_selection = FALSE;
+    console->window->selection_mark = FALSE;
+    console->window->selection_moved = FALSE;
 }
 #endif
 

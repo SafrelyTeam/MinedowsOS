@@ -51,6 +51,82 @@ OslAppend(
     va_end(Arguments);
 }
 
+static
+BOOLEAN
+OslHasOption(
+    _In_ PCWSTR Options,
+    _In_ PCWSTR Name)
+{
+    PCWSTR P = Options;
+    SIZE_T NameLength = wcslen(Name);
+
+    while (*P)
+    {
+        PCWSTR Start, End;
+
+        while (*P == L' ')
+            P++;
+
+        Start = P;
+        while (*P && *P != L' ')
+            P++;
+        End = P;
+
+        if ((SIZE_T)(End - Start) == NameLength &&
+            _wcsnicmp(Start, Name, NameLength) == 0)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+static
+VOID
+OslAppendOptions(
+    _Inout_ POSL_PARAMETERS Parameters,
+    _In_ PCWSTR Options)
+{
+    PCWSTR P = Options;
+
+    while (*P)
+    {
+        PCWSTR Start, End;
+
+        while (*P == L' ')
+            P++;
+
+        Start = P;
+        while (*P && *P != L' ')
+            P++;
+        End = P;
+
+        if (End > Start)
+        {
+            WCHAR Token[BM_PATH_CHARS];
+            ULONG Length = (ULONG)(End - Start);
+
+            if (Length >= RTL_NUMBER_OF(Token))
+                Length = RTL_NUMBER_OF(Token) - 1;
+
+            RtlCopyMemory(Token, Start, Length * sizeof(WCHAR));
+            Token[Length] = UNICODE_NULL;
+
+            if (!OslHasOption(Parameters->LoadOptions, Token))
+                OslAppend(Parameters, L" %s", Token);
+        }
+    }
+}
+
+VOID
+OslAppendCustomOptions(
+    _Inout_ POSL_PARAMETERS Parameters,
+    _In_ PCWSTR Options)
+{
+    OslAppendOptions(Parameters, Options);
+}
+
 BOOLEAN
 OslGetParameters(
     _In_ PBM_ENTRY Entry,
@@ -117,7 +193,7 @@ OslGetParameters(
     }
 
     if (BcdGetString(Object, BcdLibraryString_LoadOptionsString, Text, RTL_NUMBER_OF(Text)))
-        OslAppend(Parameters, L" %s", Text);
+        OslAppendOptions(Parameters, Text);
 
     return TRUE;
 }

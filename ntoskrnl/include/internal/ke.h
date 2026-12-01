@@ -149,6 +149,7 @@ extern USHORT KeProcessorRevision;
 extern ULONG64 KeFeatureBits;
 extern KAFFINITY KeActiveProcessors;
 extern ULONG KeBugCheckActive;
+extern BOOLEAN KeNoBugCheckStop;
 extern PKPRCB KiProcessorBlock[];
 #ifdef KI_CORE_PARKING
 extern KSCHEDULER_SUBNODE KiNode0SubNode;

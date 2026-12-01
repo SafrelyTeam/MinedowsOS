@@ -14,16 +14,16 @@
 #include <winreg.h>
 #include <shlwapi.h>
 
-BOOL
-MSSTYLES_TryLoadPng(
+static BOOL
+MSSTYLES_TryLoadPngResource(
     _In_ HINSTANCE hTheme,
-    _In_ LPCWSTR szFile,
+    _In_ LPCWSTR szName,
     _In_ LPCWSTR type,
     _Out_ HBITMAP *phBitmap)
 {
     BOOL ret = FALSE;
 
-    HRSRC hRes = FindResourceW(hTheme, szFile, type);
+    HRSRC hRes = FindResourceW(hTheme, szName, type);
     if (!hRes)
         return FALSE;
 
@@ -52,6 +52,51 @@ MSSTYLES_TryLoadPng(
     }
 
     FreeResource(hAlloc);
+    return ret;
+}
+
+BOOL
+MSSTYLES_TryLoadPng(
+    _In_ HINSTANCE hTheme,
+    _In_ LPCWSTR szFile,
+    _In_ LPCWSTR type,
+    _Out_ HBITMAP *phBitmap)
+{
+    return MSSTYLES_TryLoadPngResource(hTheme, szFile, type, phBitmap);
+}
+
+BOOL
+MSSTYLES_TryLoadPngById(
+    _In_ HINSTANCE hTheme,
+    _In_ ULONG_PTR uId,
+    _In_ LPCWSTR type,
+    _Out_ HBITMAP *phBitmap)
+{
+    return MSSTYLES_TryLoadPngResource(hTheme, MAKEINTRESOURCEW((WORD)uId), type, phBitmap);
+}
+
+BOOL
+MSSTYLES_LoadPngFromStream(
+    _In_ LPCVOID data,
+    _In_ DWORD size,
+    _Out_ HBITMAP *phBitmap)
+{
+    BOOL ret = FALSE;
+
+    if (!data || !size || !phBitmap)
+        return FALSE;
+
+    IStream* stream = SHCreateMemStream((BYTE*)data, size);
+    if (stream)
+    {
+        Gdiplus::Bitmap* gdipBitmap = Gdiplus::Bitmap::FromStream(stream, FALSE);
+        stream->Release();
+        if (gdipBitmap)
+        {
+            ret = gdipBitmap->GetHBITMAP(Gdiplus::Color(0, 0, 0, 0), phBitmap) == Gdiplus::Ok;
+            delete gdipBitmap;
+        }
+    }
     return ret;
 }
 

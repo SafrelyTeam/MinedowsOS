@@ -15,6 +15,33 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
+#include "settings.h"
+
+static void GpuDiag(const char *Format, ...)
+{
+    if (!DwmDebugLoggingEnabled())
+        return;
+    char Text[512];
+    va_list Args;
+    va_start(Args, Format);
+    vsnprintf(Text, sizeof(Text), Format, Args);
+    va_end(Args);
+    strcat(Text, "\r\n");
+    WCHAR Path[MAX_PATH];
+    DWORD Length = ExpandEnvironmentStringsW(L"%windir%\\TEMP\\dwm-debug.log",
+                                             Path, ARRAYSIZE(Path));
+    if (Length == 0 || Length > ARRAYSIZE(Path))
+        return;
+    HANDLE File = CreateFileW(Path, FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    DWORD Written;
+    WriteFile(File, Text, (DWORD)strlen(Text), &Written, NULL);
+    CloseHandle(File);
+}
 
 #ifndef min
 #define min(a, b) (((a) < (b)) ? (a) : (b))
@@ -24,6 +51,8 @@
 #endif
 
 #include "gpud3d.h"
+#include "dwm3d.h"
+#include "settings.h"
 #include "gpud3dshader.h"
 #include "gpugeometry.h"
 #include "gpublurdamage.h"
@@ -124,8 +153,9 @@ struct Constants
     FLOAT Rectangle[4], TargetSize[4], SourceSize[4], ClientRect[4], CaptureRect[4];
     FLOAT Brush[4], Colorization[4], ColorKey[4], Flags[4], Extra[4], Shadow[4], Filter[4];
     FLOAT SampleExtent[4], SampleOrigin[4];
-    FLOAT FrameKey[4], FrameClient[4], FrameButtons[4];
+    FLOAT FrameKey[4], FrameClient[4], FrameButtons[4], FrameOpacity[4];
     FLOAT Taps[33][4];
+    FLOAT Transform[4][4];
 };
 
 struct ConstantBuffer
@@ -134,7 +164,7 @@ struct ConstantBuffer
     ConstantBuffer *Next;
 };
 
-enum Shader { Solid, Copy, Window, Filter, Shadow, BlurCopy, ShaderCount };
+enum Shader { Solid, Copy, Window, Filter, Shadow, BlurCopy, Window3D, ShaderCount };
 
 /* Disjoint rectangles repaired separately, so distant damage does not
  * redraw everything between it. */
@@ -170,7 +200,7 @@ struct Compositor
     RECT PreviousOverlays[DWM_MAX_OVERLAY_PLANES];
     ULONG PreviousOverlayCount;
     ULONG OverlayFailures;
-    ID3D11VertexShader *VertexShader;
+    ID3D11VertexShader *VertexShader, *VertexShader3D;
     ID3D11PixelShader *PixelShaders[ShaderCount];
     ConstantBuffer *ConstantsHead, *ConstantsTail, *NextConstants;
     ID3D11SamplerState *Sampler;
@@ -223,7 +253,7 @@ BOOL Result(HRESULT Status, const char *Operation)
     char Message[192];
     _snprintf(Message, sizeof(Message), "DWM: Direct3D %s failed 0x%08lx\n", Operation, (ULONG)Status);
     Message[sizeof(Message) - 1] = 0;
-    OutputDebugStringA(Message);
+    DwmDebugOutputA(Message);
     return FALSE;
 }
 
@@ -338,6 +368,8 @@ BOOL Draw(Texture &Target,
 {
     if (Clip.left >= Clip.right || Clip.top >= Clip.bottom)
         return TRUE;
+    if (Dwm3dIsFlip3D())
+        State.OccluderActive = FALSE;
     RECT Parts[4], Scissors[4 * ARRAYSIZE(State.Clip.Parts)];
     ULONG PartCount = SplitAroundOccluder(Target, Clip, Parts), ScissorCount = 0;
     for (ULONG Index = 0; Index < PartCount; ++Index)
@@ -391,7 +423,7 @@ BOOL Draw(Texture &Target,
     State.Context->OMSetBlendState(Premultiplied ? State.PremultipliedBlend : Blend ? State.Blend : NULL, NULL, ~0u);
     State.Context->IASetInputLayout(NULL);
     State.Context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    State.Context->VSSetShader(State.VertexShader, NULL, 0);
+    State.Context->VSSetShader(Program == Window3D ? State.VertexShader3D : State.VertexShader, NULL, 0);
     State.Context->PSSetShader(State.PixelShaders[Program], NULL, 0);
     State.Context->VSSetConstantBuffers(0, 1, &Upload->Resource);
     State.Context->PSSetConstantBuffers(0, 1, &Upload->Resource);
@@ -458,7 +490,7 @@ BOOL FinishGpuReadsImpl(DWM_GPU_WAIT_TIMING *Timing)
         }
         if (!Reported && GetTickCount() - Start >= 5000)
         {
-            OutputDebugStringA("DWM: retaining window publications until Direct3D GPU reads complete\n");
+            DwmDebugOutputA("DWM: retaining window publications until Direct3D GPU reads complete\n");
             Reported = TRUE;
         }
         /* A healthy device must complete the EVENT before its producers can
@@ -608,7 +640,7 @@ BOOL CreateShaders()
     CompileProc Compile = (CompileProc)GetProcAddress(State.Compiler, "D3DCompile");
     if (Compile == NULL)
         return FALSE;
-    const char *Entries[] = {"QuadVS", "SolidPS", "CopyPS", "WindowPS", "FilterPS", "ShadowPS", "BlurCopyPS"};
+    const char *Entries[] = {"QuadVS", "SolidPS", "CopyPS", "WindowPS", "FilterPS", "ShadowPS", "BlurCopyPS", "Window3DPS"};
     for (ULONG Index = 0; Index < ARRAYSIZE(Entries); ++Index)
     {
         ID3DBlob *Bytecode = NULL, *Errors = NULL;
@@ -616,7 +648,7 @@ BOOL CreateShaders()
             "DwmCompositor", NULL, NULL, Entries[Index], Index == 0 ? "vs_4_0" : "ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &Bytecode, &Errors);
         if (FAILED(Status) && Errors != NULL)
-            OutputDebugStringA((const char *)Errors->GetBufferPointer());
+            DwmDebugOutputA((const char *)Errors->GetBufferPointer());
         Release(Errors);
         if (SUCCEEDED(Status))
         {
@@ -627,6 +659,20 @@ BOOL CreateShaders()
         }
         Release(Bytecode);
         if (!Result(Status, Entries[Index]))
+            return FALSE;
+    }
+    {
+        ID3DBlob *Bytecode = NULL, *Errors = NULL;
+        HRESULT Status = Compile(DwmD3dShaderSource, sizeof(DwmD3dShaderSource) - 1,
+            "DwmCompositor", NULL, NULL, "Quad3DVS", "vs_4_0",
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &Bytecode, &Errors);
+        if (FAILED(Status) && Errors != NULL)
+            DwmDebugOutputA((const char *)Errors->GetBufferPointer());
+        Release(Errors);
+        if (SUCCEEDED(Status))
+            Status = State.Device->CreateVertexShader(Bytecode->GetBufferPointer(), Bytecode->GetBufferSize(), NULL, &State.VertexShader3D);
+        Release(Bytecode);
+        if (!Result(Status, "Quad3DVS"))
             return FALSE;
     }
     D3D11_SAMPLER_DESC Sampler = {};
@@ -961,7 +1007,9 @@ Texture *UploadGdi(const DWM_WIN *Window, const BYTE *Pixels)
         return NULL;
 
     RECT Dirty = {0, 0, Window->cx, Window->cy};
-    if (Current && Slot->UpdateId == Window->BasePreviousUpdateId)
+    if (Current && Slot->UpdateId == Window->BasePreviousUpdateId &&
+        (Window->LayerFlags & (DWM_WINDOW_HSCROLL | DWM_WINDOW_VSCROLL)) !=
+        (DWM_WINDOW_HSCROLL | DWM_WINDOW_VSCROLL))
     {
         const RECTL *Bounds = &Window->BaseDirtyRect;
         if (Bounds->left < 0 || Bounds->top < 0 || Bounds->right > Window->cx ||
@@ -969,6 +1017,18 @@ Texture *UploadGdi(const DWM_WIN *Window, const BYTE *Pixels)
             return NULL;
         SetRect(&Dirty, Bounds->left, Bounds->top, Bounds->right, Bounds->bottom);
     }
+    ULONG CornerPixel = 0;
+    if (Pixels != NULL && Window->cx > 0 && Window->cy > 0 && Window->Stride >= (ULONG)Window->cx * sizeof(ULONG))
+        CornerPixel = ((const ULONG *)(Pixels + (SIZE_T)(Window->cy - 1) * Window->Stride))[Window->cx - 1];
+    GpuDiag("DIAG gpuUpload surf=%u scroll=%u/%u partial=%d dirty=%ld,%ld,%ldx%ld corner=0x%08lx stride=%lu",
+            Window->SurfaceId,
+            !!(Window->LayerFlags & DWM_WINDOW_HSCROLL),
+            !!(Window->LayerFlags & DWM_WINDOW_VSCROLL),
+            Current && Slot->UpdateId == Window->BasePreviousUpdateId &&
+            (Window->LayerFlags & (DWM_WINDOW_HSCROLL | DWM_WINDOW_VSCROLL)) !=
+            (DWM_WINDOW_HSCROLL | DWM_WINDOW_VSCROLL),
+            Dirty.left, Dirty.top, Dirty.right - Dirty.left, Dirty.bottom - Dirty.top,
+            CornerPixel, Window->Stride);
     DPT_SCOPE Trace = DptBegin(&g_DwmPresentTrace, DPT_CPU_UPLOAD);
     BOOL Success;
     if (!Current)
@@ -1409,6 +1469,14 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
     FLOAT Alpha = (Window->LayerFlags & DWM_LWA_ALPHA) ? min(Window->Alpha, 255u) / 255.0f : 1.0f;
     if (Alpha == 0)
         return TRUE;
+    if (!Client)
+        GpuDiag("DIAG gpuDrawLayer surf=%u base=%llu rect=%ld,%ld,%ldx%ld frame=%d scroll=%u/%u share=%u",
+                Window->SurfaceId, Window->BaseUpdateId,
+                Geometry.Left, Geometry.Top, Geometry.Width, Geometry.Height,
+                !!(Window->LayerFlags & (DWM_WINDOW_FRAME_ALPHA | DWM_WINDOW_THEMED_FRAME)),
+                !!(Window->LayerFlags & DWM_WINDOW_HSCROLL),
+                !!(Window->LayerFlags & DWM_WINDOW_VSCROLL),
+                Window->BaseGlobalShare);
     Texture *Image = Prepared;
     if (Image == NULL)
     {
@@ -1418,8 +1486,11 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
     }
     if (Image == NULL)
         return FALSE;
+    BOOL HasFrame = !Client && (Window->LayerFlags &
+                                (DWM_WINDOW_FRAME_ALPHA |
+                                 DWM_WINDOW_THEMED_FRAME)) != 0;
     BOOL Glass = Window->BackdropType == DWM_BACKDROP_TRANSIENT && Window->BackdropRegion != 0 &&
-        Window->BackdropOpacity < 255 && (!Client || Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
+        Window->BackdropOpacity < 255 && (HasFrame || Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
     RECT Capture = {};
     BlurTarget *Blur = NULL;
     if (Glass)
@@ -1442,14 +1513,26 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
     Data.ClientRect[1] = (FLOAT)Interior.top;
     Data.ClientRect[2] = (FLOAT)Interior.right;
     Data.ClientRect[3] = (FLOAT)Interior.bottom;
-    BOOL Frame = !Client && (Window->LayerFlags & DWM_WINDOW_FRAME_ALPHA) != 0;
+    BOOL Frame = HasFrame;
     ID3D11ShaderResourceView *Buttons = NULL;
     if (!Client)
     {
+        RECTL ButtonBounds = {0, 0, 0, 0};
+
         Data.FrameClient[0] = (FLOAT)Window->ClientX;
         Data.FrameClient[1] = (FLOAT)Window->ClientY;
         Data.FrameClient[2] = (FLOAT)((LONGLONG)Window->ClientX + Window->ClientWidth);
         Data.FrameClient[3] = (FLOAT)((LONGLONG)Window->ClientY + Window->ClientHeight);
+        Data.FrameOpacity[1] = !!(Window->LayerFlags & DWM_WINDOW_HSCROLL);
+        Data.FrameOpacity[2] = !!(Window->LayerFlags & DWM_WINDOW_VSCROLL);
+        Data.Filter[3] = !!(Window->LayerFlags &
+                            (DWM_WINDOW_NO_MODERN_BORDER |
+                             DWM_WINDOW_NO_BORDER_COLOR));
+        DwmFrameButtonBounds(Window, &ButtonBounds);
+        Data.FrameButtons[0] = (FLOAT)ButtonBounds.left;
+        Data.FrameButtons[1] = (FLOAT)ButtonBounds.top;
+        Data.FrameButtons[2] = (FLOAT)ButtonBounds.right;
+        Data.FrameButtons[3] = (FLOAT)ButtonBounds.bottom;
     }
     if (Frame)
     {
@@ -1460,6 +1543,19 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
         Data.FrameKey[1] = ((Key >> 8) & 0xFFu) / 255.0f;
         Data.FrameKey[2] = (Key & 0xFFu) / 255.0f;
         Data.FrameKey[3] = 1.0f;
+        {
+            const ULONG *Atlas = DwmFrameBackgroundImage(Window, Key);
+
+            Data.FrameOpacity[0] = 1.0f;
+            if (Atlas != NULL && Window->cx > 0 && Window->cy > 0)
+            {
+                ULONG Pixel = Atlas[(ULONG)(Window->cx / 2)];
+                ULONG Alpha = Pixel >> 24;
+
+                if (Alpha != 0)
+                    Data.FrameOpacity[0] = (FLOAT)Alpha / 255.0f;
+            }
+        }
         Buttons = FrameButtonsView(Window, Key, &ButtonBounds);
         if (Buttons != NULL)
         {
@@ -1482,17 +1578,37 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
     Data.Flags[1] = Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW;
     BOOL Premultiplied = !!(Window->LayerFlags & DWM_WINDOW_PREMULTIPLIED_ALPHA) ||
         (Client && !!(Window->LayerFlags & DWM_WINDOW_DX_PREMULTIPLIED_ALPHA));
-    Data.Flags[2] = !!((Window->BlurFlags & DWM_BLUR_ENABLE) || Premultiplied);
+    Data.Flags[2] = Premultiplied;
     Data.Flags[3] = !!(Window->LayerFlags & DWM_LWA_COLORKEY);
     Data.Extra[0] = min(Window->BackdropOpacity, 255u) / 255.0f;
     Data.Extra[1] = (100.0f + DWM_MATERIAL_SATURATION) / 100.0f;
+    Data.Extra[2] = (FLOAT)(Window->ContentBackdrop &&
+                            Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
     Data.Extra[3] = (FLOAT)Premultiplied;
     BOOL Blend = Alpha < 1.0f || Data.SourceSize[3] != 0 || Data.Flags[2] != 0 || Premultiplied;
     /* An opaque layer without glass or colour key is its source unchanged. */
     Shader Program = !Blend && !Glass && !Frame && Data.Flags[3] == 0 ? Copy : Shader::Window;
+    FLOAT Transform[4][4];
+
+    if (Dwm3dGetMatrix(State.WindowIndex, Transform))
+    {
+        for (ULONG Row = 0; Row < 4; ++Row)
+            for (ULONG Column = 0; Column < 4; ++Column)
+                Data.Transform[Row][Column] = Transform[Row][Column];
+        Program = Window3D;
+    }
+    RECT Clip = ClipDraw(Bounds);
+
+    if (Dwm3dIsFlip3D())
+    {
+        Clip.left = 0;
+        Clip.top = 0;
+        Clip.right = State.Width;
+        Clip.bottom = State.Height;
+    }
     return Draw(State.Canvas,
                 Program,
-                ClipDraw(Bounds),
+                Clip,
                 Data,
                 Image->View,
                 Blur ? Blur->Result.View : NULL,
@@ -1565,7 +1681,7 @@ DwmD3dInitialize(LONG Width, LONG Height)
     char Message[224];
     _snprintf(Message, sizeof(Message), "DWM: Direct3D compositor initialized on %s, %ldx%ld\n", State.Renderer, Width, Height);
     Message[sizeof(Message) - 1] = 0;
-    OutputDebugStringA(Message);
+    DwmDebugOutputA(Message);
     return TRUE;
 }
 
@@ -1616,6 +1732,7 @@ DwmD3dShutdown(void)
     for (ULONG Index = 0; Index < ARRAYSIZE(State.PixelShaders); ++Index)
         Release(State.PixelShaders[Index]);
     Release(State.VertexShader);
+    Release(State.VertexShader3D);
     Release(State.OverlayChain);
     Release(State.SwapChain);
     Release(State.Context);
@@ -1720,7 +1837,8 @@ OpaqueClientRect(const DWM_WIN *Window, RECT *Rect)
     if (Window->DxGlobalShare == 0 || Window->DxUpdateId == 0 || Window->AnimFlags != 0 ||
         ((Window->LayerFlags & DWM_LWA_ALPHA) && Window->Alpha < 255) ||
         (Window->LayerFlags & (DWM_LWA_COLORKEY | DWM_WINDOW_PREMULTIPLIED_ALPHA |
-                               DWM_WINDOW_DX_PREMULTIPLIED_ALPHA)) ||
+                               DWM_WINDOW_DX_PREMULTIPLIED_ALPHA |
+                               DWM_WINDOW_FRAME_ALPHA | DWM_WINDOW_THEMED_FRAME)) ||
         (Window->BlurFlags & DWM_BLUR_ENABLE) ||
         (Window->BackdropType == DWM_BACKDROP_TRANSIENT && Window->BackdropOpacity < 255 &&
          Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW) ||

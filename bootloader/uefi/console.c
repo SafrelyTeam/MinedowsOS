@@ -62,9 +62,12 @@ FwTranslateScanCode(
         case SCAN_DOWN:   return KEY_DOWN;
         case SCAN_LEFT:   return KEY_LEFT;
         case SCAN_RIGHT:  return KEY_RIGHT;
-        case SCAN_HOME:   return KEY_HOME;
-        case SCAN_END:    return KEY_END;
-        case SCAN_DELETE: return KEY_DELETE;
+        case SCAN_HOME:       return KEY_HOME;
+        case SCAN_END:        return KEY_END;
+        case SCAN_INSERT:     return KEY_IGNORED;
+        case SCAN_DELETE:     return KEY_DELETE;
+        case SCAN_PAGE_UP:    return KEY_PAGEUP;
+        case SCAN_PAGE_DOWN:  return KEY_PAGEDOWN;
     }
 
     return 0;
@@ -105,6 +108,8 @@ FwReadKey(VOID)
         FwPendingExtended = FwTranslateScanCode(FwPendingKey.ScanCode);
         if (FwPendingExtended)
             return KEY_EXTENDED;
+
+        return KEY_IGNORED;
     }
 }
 

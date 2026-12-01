@@ -412,12 +412,14 @@ KdpSerialInit(
     if (!KdpDebugMode.Serial)
         return STATUS_PORT_DISCONNECTED;
 
+#ifndef KDBG
+    KdpDebugMode.Serial = FALSE;
+    return STATUS_PORT_DISCONNECTED;
+#else
     if (BootPhase == 0)
     {
-        /* Write out the functions that we support for now */
         DispatchTable->KdpPrintRoutine = KdpSerialPrint;
 
-        /* Initialize the Port */
         if (!KdPortInitializeEx(&SerialPortInfo, SerialPortNumber))
         {
             KdpDebugMode.Serial = FALSE;
@@ -425,20 +427,18 @@ KdpSerialInit(
         }
         KdComPortInUse = SerialPortInfo.Address;
 
-        /* Initialize spinlock */
         KeInitializeSpinLock(&KdpSerialSpinLock);
 
-        /* Register for BootPhase 1 initialization and as a Provider */
         DispatchTable->KdpInitRoutine = KdpSerialInit;
         InsertTailList(&KdProviders, &DispatchTable->KdProvidersList);
     }
     else if (BootPhase == 1)
     {
-        /* Announce ourselves */
         HalDisplayString("   Serial debugging enabled\r\n");
     }
 
     return STATUS_SUCCESS;
+#endif
 }
 
 /* SCREEN FUNCTIONS **********************************************************/

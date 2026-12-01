@@ -58,7 +58,7 @@ BmStartApplication(
     _In_ PCWSTR StorePath,
     _In_ PBM_STARTUP Startup)
 {
-    WCHAR Options[BM_PATH_CHARS + BCD_ID_CHARS + BM_STARTUP_CHARS];
+    WCHAR Options[BM_PATH_CHARS + BCD_ID_CHARS + BM_STARTUP_CHARS + BM_LOAD_OPTIONS_CHARS];
     WCHAR Path[BM_PATH_CHARS];
     PIMAGE_NT_HEADERS NtHeaders;
     BCD_DEVICE BcdDevice;
@@ -129,13 +129,28 @@ BmStartApplication(
 
     if (NtHeaders->OptionalHeader.Subsystem == FwApplicationSubsystem)
     {
-        RtlStringCchPrintfW(Options,
-                            RTL_NUMBER_OF(Options),
-                            L"%s %s %s%lu",
-                            Entry->Id,
-                            StorePath,
-                            BM_STARTUP_OPTION,
-                            Startup->Profile);
+        if (Startup->Options[0] != UNICODE_NULL)
+        {
+            RtlStringCchPrintfW(Options,
+                                RTL_NUMBER_OF(Options),
+                                L"%s %s %s%lu %s%s",
+                                Entry->Id,
+                                StorePath,
+                                BM_STARTUP_OPTION,
+                                Startup->Profile,
+                                BM_CUSTOM_OPTIONS,
+                                Startup->Options);
+        }
+        else
+        {
+            RtlStringCchPrintfW(Options,
+                                RTL_NUMBER_OF(Options),
+                                L"%s %s %s%lu",
+                                Entry->Id,
+                                StorePath,
+                                BM_STARTUP_OPTION,
+                                Startup->Profile);
+        }
         Started = FwStartImage(Image, Size, Options);
         if (!Started)
             FwPrint(L"%s did not start the operating system.\r\n", Path);

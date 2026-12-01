@@ -33,7 +33,6 @@
 #include "wingdi.h"
 #include "winuser.h"
 #ifdef __REACTOS__
-#include <reactos/user32_vista.h>
 #include <reactos/dwmframe.h>
 #endif
 #include "dwmapi.h"
@@ -53,8 +52,6 @@ DWORD_PTR NTAPI NtUserCallOneParam(DWORD_PTR Param, DWORD Routine);
 
 /* Shared with the themed non-client renderer in uxtheme.dll. */
 static const WCHAR immersive_dark_mode_propW[] = L"ReactOS.Dwm.ImmersiveDarkMode";
-static const WCHAR nc_rendering_policy_propW[] = L"ReactOS.Dwm.NcRenderingPolicy";
-static const WCHAR transitions_disabled_propW[] = L"ReactOS.Dwm.TransitionsDisabled";
 static const WCHAR allow_ncpaint_propW[] = L"ReactOS.Dwm.AllowNcPaint";
 static const WCHAR nc_rtl_layout_propW[] = L"ReactOS.Dwm.NcRtlLayout";
 static const WCHAR force_iconic_propW[] = L"ReactOS.Dwm.ForceIconicRepresentation";
@@ -66,7 +63,6 @@ static const WCHAR freeze_representation_propW[] = L"ReactOS.Dwm.FreezeRepresent
 static const WCHAR passive_update_propW[] = L"ReactOS.Dwm.PassiveUpdateMode";
 static const WCHAR host_backdrop_propW[] = L"ReactOS.Dwm.UseHostBackdropBrush";
 static const WCHAR corner_preference_propW[] = L"ReactOS.Dwm.WindowCornerPreference";
-static const WCHAR border_color_propW[] = L"ReactOS.Dwm.BorderColor";
 static const WCHAR caption_color_propW[] = L"ReactOS.Dwm.CaptionColor";
 static const WCHAR text_color_propW[] = L"ReactOS.Dwm.TextColor";
 static const WCHAR system_backdrop_propW[] = L"ReactOS.Dwm.SystemBackdropType";
@@ -217,8 +213,8 @@ dwm_get_attribute_property(DWORD attribute)
 {
     switch (attribute)
     {
-        case DWMWA_NCRENDERING_POLICY: return nc_rendering_policy_propW;
-        case DWMWA_TRANSITIONS_FORCEDISABLED: return transitions_disabled_propW;
+        case DWMWA_NCRENDERING_POLICY: return DWM_PROP_NC_RENDERING_POLICY;
+        case DWMWA_TRANSITIONS_FORCEDISABLED: return DWM_PROP_TRANSITIONS_DISABLED;
         case DWMWA_ALLOW_NCPAINT: return allow_ncpaint_propW;
         case DWMWA_NONCLIENT_RTL_LAYOUT: return nc_rtl_layout_propW;
         case DWMWA_FORCE_ICONIC_REPRESENTATION: return force_iconic_propW;
@@ -232,7 +228,7 @@ dwm_get_attribute_property(DWORD attribute)
         case 19: /* Pre-release alias retained by native Win11. */
         case DWMWA_USE_IMMERSIVE_DARK_MODE: return immersive_dark_mode_propW;
         case DWMWA_WINDOW_CORNER_PREFERENCE: return corner_preference_propW;
-        case DWMWA_BORDER_COLOR: return border_color_propW;
+        case DWMWA_BORDER_COLOR: return DWM_PROP_BORDER_COLOR;
         case DWMWA_CAPTION_COLOR: return caption_color_propW;
         case DWMWA_TEXT_COLOR: return text_color_propW;
         case DWMWA_SYSTEMBACKDROP_TYPE: return system_backdrop_propW;
@@ -258,7 +254,7 @@ dwm_set_dword_attribute(HWND hwnd, DWORD attribute, DWORD value)
 
     if (property == NULL)
         return E_INVALIDARG;
-    if (value == 0)
+    if (value == 0 || value == DWMWA_COLOR_DEFAULT)
     {
         RemovePropW(hwnd, property);
     }
@@ -368,8 +364,7 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
     if (margins->cxLeftWidth < 0 || margins->cxRightWidth < 0 ||
         margins->cyTopHeight < 0 || margins->cyBottomHeight < 0)
     {
-        top = DWM_MAX_NC_EXTEND;
-        left = right = bottom = 0;
+        top = left = right = bottom = DWM_MAX_NC_EXTEND;
         SetPropW(hwnd, DWM_PROP_SHEET_OF_GLASS, (HANDLE)1);
     }
     else
@@ -450,9 +445,14 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
         return E_HANDLE;
 
     value = *(const DWORD *)attribute;
+    if (attributenum == DWMWA_NCRENDERING_POLICY)
+    {
+        if (size != sizeof(DWMNCRENDERINGPOLICY) || value > DWMNCRP_ENABLED)
+            return E_INVALIDARG;
+        return dwm_set_dword_attribute(hwnd, attributenum, value);
+    }
     switch (attributenum)
     {
-        case DWMWA_NCRENDERING_POLICY:
         case DWMWA_TRANSITIONS_FORCEDISABLED:
         case DWMWA_ALLOW_NCPAINT:
         case DWMWA_NONCLIENT_RTL_LAYOUT:
@@ -683,6 +683,8 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
         DWORD *value = (DWORD *)pv_attribute;
 
         *value = dwm_get_dword_attribute(hwnd, attribute);
+        if (attribute == DWMWA_BORDER_COLOR && *value == 0)
+            *value = DWMWA_COLOR_DEFAULT;
         hr = S_OK;
         break;
     }

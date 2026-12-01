@@ -29,6 +29,7 @@ LIST_ENTRY KeBugcheckCallbackListHead;
 LIST_ENTRY KeBugcheckReasonCallbackListHead;
 KSPIN_LOCK BugCheckCallbackLock;
 ULONG KeBugCheckActive, KeBugCheckOwner;
+BOOLEAN KeNoBugCheckStop;
 LONG KeBugCheckOwnerRecursionCount;
 PMESSAGE_RESOURCE_DATA KiBugCodeMessages;
 ULONG KeBugCheckCount = 1;

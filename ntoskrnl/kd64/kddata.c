@@ -119,7 +119,7 @@ PUCHAR KdComPortInUse;
 PUCHAR KdHvComPortInUse;
 BOOLEAN KdBreakAfterSymbolLoad;
 BOOLEAN KdPitchDebugger;
-BOOLEAN KdDebuggerNotPresent;
+BOOLEAN KdDebuggerNotPresent = TRUE;
 BOOLEAN KdDebuggerEnabled;
 BOOLEAN KdAutoEnableOnEvent;
 BOOLEAN KdBlockEnable;

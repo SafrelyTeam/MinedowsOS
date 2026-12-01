@@ -216,6 +216,7 @@ void teardown_window( struct console *console );
 #ifdef __REACTOS__
 void set_window_quick_edit( struct console *console, BOOL enable );
 void update_window_title( struct console *console );
+void clear_window_selection( struct console *console );
 #endif
 
 static inline void empty_update_rect( struct screen_buffer *screen_buffer, RECT *rect )
@@ -282,6 +283,9 @@ static inline void move_cell_colors( struct screen_buffer *screen_buffer, unsign
 #define IDC_OPT_CONF_SHIFT      0x0108
 #define IDC_OPT_QUICK_EDIT      0x0109
 #define IDC_OPT_INSERT_MODE     0x0110
+#define IDC_OPT_LEGACY_RENDER   0x0111
+#define IDC_OPT_OPACITY_TEXT    0x0112
+#define IDC_OPT_OPACITY_TRACK   0x0113
 
 #define IDC_FNT_LIST_FONT       0x0201
 #define IDC_FNT_LIST_SIZE       0x0202

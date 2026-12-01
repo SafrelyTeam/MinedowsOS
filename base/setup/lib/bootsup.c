@@ -1572,6 +1572,17 @@ SetFirmwareVariable(
 }
 
 static
+NTSTATUS
+DeleteFirmwareVariable(
+    _In_ PCWSTR Name)
+{
+    UNICODE_STRING VariableName;
+
+    RtlInitUnicodeString(&VariableName, Name);
+    return NtSetSystemEnvironmentValueEx(&VariableName, &EfiGlobalVariableGuid, NULL, 0, 0);
+}
+
+static
 BOOLEAN
 IsSameLoadOption(
     _In_reads_bytes_(OptionLength) const UCHAR* Option,
@@ -1639,18 +1650,243 @@ IsWindowsBootManagerOption(
 }
 
 static
+BOOLEAN
+IsLiberNTBootManagerOption(
+    _In_reads_bytes_(OptionLength) const UCHAR* Option,
+    _In_ ULONG OptionLength,
+    _Out_writes_bytes_(EFI_HARDDRIVE_NODE_SIZE) PUCHAR PartitionNode)
+{
+    ULONG Offset = EFI_LOAD_OPTION_HEADER_SIZE, FilePathLength, FilePathEnd, NodeLength;
+    ULONG DescriptionChars, FileChars;
+    static const WCHAR File[] = EFI_BOOT_MANAGER_FILE;
+
+    if (OptionLength < EFI_LOAD_OPTION_HEADER_SIZE)
+        return FALSE;
+
+    DescriptionChars = 0;
+    while (Offset + (DescriptionChars + 1) * sizeof(WCHAR) <= OptionLength &&
+           *(const WCHAR*)(Option + Offset + DescriptionChars * sizeof(WCHAR)) != UNICODE_NULL)
+    {
+        DescriptionChars++;
+    }
+
+    if (Offset + (DescriptionChars + 1) * sizeof(WCHAR) > OptionLength ||
+        DescriptionChars != ARRAYSIZE(EFI_BOOT_MANAGER_DESCRIPTION) - 1 ||
+        _wcsnicmp((const WCHAR*)(Option + Offset),
+                  EFI_BOOT_MANAGER_DESCRIPTION,
+                  DescriptionChars) != 0)
+    {
+        return FALSE;
+    }
+
+    Offset += (DescriptionChars + 1) * sizeof(WCHAR);
+    FilePathLength = *(const USHORT*)(Option + sizeof(ULONG));
+    if (Offset + FilePathLength > OptionLength ||
+        FilePathLength < EFI_HARDDRIVE_NODE_SIZE + EFI_DEVICE_PATH_HEADER_SIZE)
+    {
+        return FALSE;
+    }
+    FilePathEnd = Offset + FilePathLength;
+
+    if (Option[Offset] != EFI_MEDIA_DEVICE_PATH ||
+        Option[Offset + 1] != EFI_MEDIA_HARDDRIVE_DP ||
+        *(const USHORT*)(Option + Offset + 2) != EFI_HARDDRIVE_NODE_SIZE)
+    {
+        return FALSE;
+    }
+
+    RtlCopyMemory(PartitionNode, Option + Offset, EFI_HARDDRIVE_NODE_SIZE);
+    Offset += EFI_HARDDRIVE_NODE_SIZE;
+    NodeLength = *(const USHORT*)(Option + Offset + 2);
+    if (Option[Offset] != EFI_MEDIA_DEVICE_PATH ||
+        Option[Offset + 1] != EFI_MEDIA_FILEPATH_DP ||
+        NodeLength < EFI_DEVICE_PATH_HEADER_SIZE ||
+        Offset + NodeLength > FilePathEnd ||
+        (NodeLength - EFI_DEVICE_PATH_HEADER_SIZE) % sizeof(WCHAR) != 0)
+    {
+        return FALSE;
+    }
+
+    FileChars = (NodeLength - EFI_DEVICE_PATH_HEADER_SIZE) / sizeof(WCHAR);
+    return FileChars == ARRAYSIZE(File) &&
+           _wcsnicmp((const WCHAR*)(Option + Offset + EFI_DEVICE_PATH_HEADER_SIZE),
+                     File,
+                     FileChars) == 0;
+}
+
+static
+BOOLEAN
+GetHarddiskNumber(
+    _In_ PCUNICODE_STRING Name,
+    _Out_ PULONG DiskNumber)
+{
+    static const WCHAR Prefix[] = L"Harddisk";
+    ULONG Number = 0, i, Chars = Name->Length / sizeof(WCHAR);
+
+    if (Name->Length % sizeof(WCHAR) != 0 ||
+        Chars <= ARRAYSIZE(Prefix) - 1 ||
+        _wcsnicmp(Name->Buffer, Prefix, ARRAYSIZE(Prefix) - 1) != 0)
+    {
+        return FALSE;
+    }
+
+    for (i = ARRAYSIZE(Prefix) - 1; i < Chars; i++)
+    {
+        ULONG Digit;
+
+        if (Name->Buffer[i] < L'0' || Name->Buffer[i] > L'9')
+            return FALSE;
+        Digit = Name->Buffer[i] - L'0';
+        if (Number > (MAXULONG - Digit) / 10)
+            return FALSE;
+        Number = Number * 10 + Digit;
+    }
+
+    *DiskNumber = Number;
+    return TRUE;
+}
+
+static
+NTSTATUS
+IsFirmwarePartitionPresent(
+    _In_reads_bytes_(EFI_HARDDRIVE_NODE_SIZE) const UCHAR* PartitionNode,
+    _Out_ PBOOLEAN Present)
+{
+    UNICODE_STRING DirectoryName = RTL_CONSTANT_STRING(L"\\Device");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    union
+    {
+        ULONGLONG Alignment;
+        UCHAR Bytes[4096];
+    } DirectoryBuffer;
+    union
+    {
+        DRIVE_LAYOUT_INFORMATION_EX Layout;
+        UCHAR Bytes[FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry) +
+                    128 * sizeof(PARTITION_INFORMATION_EX)];
+    } Drive;
+    ULONG Context = 0, DiskNumber, i;
+    BOOLEAN RestartScan = TRUE;
+    WCHAR Path[MAX_PATH];
+    HANDLE DirectoryHandle, DiskHandle;
+    IO_STATUS_BLOCK IoStatusBlock;
+    NTSTATUS Status;
+
+    *Present = FALSE;
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &DirectoryName,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    Status = NtOpenDirectoryObject(&DirectoryHandle, DIRECTORY_QUERY, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    for (;;)
+    {
+        POBJECT_DIRECTORY_INFORMATION Entry = (POBJECT_DIRECTORY_INFORMATION)DirectoryBuffer.Bytes;
+
+        Status = NtQueryDirectoryObject(DirectoryHandle,
+                                       DirectoryBuffer.Bytes,
+                                       sizeof(DirectoryBuffer.Bytes),
+                                       TRUE,
+                                       RestartScan,
+                                       &Context,
+                                       NULL);
+        RestartScan = FALSE;
+        if (Status == STATUS_NO_MORE_ENTRIES)
+        {
+            Status = STATUS_SUCCESS;
+            break;
+        }
+        if (!NT_SUCCESS(Status))
+            break;
+
+        if (!GetHarddiskNumber(&Entry->Name, &DiskNumber))
+            continue;
+
+        if (FAILED(RtlStringCchPrintfW(Path,
+                                       ARRAYSIZE(Path),
+                                       L"\\Device\\Harddisk%lu\\Partition0",
+                                       DiskNumber)))
+        {
+            Status = STATUS_NAME_TOO_LONG;
+            break;
+        }
+
+        Status = pOpenDevice(Path, &DiskHandle);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        Status = NtDeviceIoControlFile(DiskHandle,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       &IoStatusBlock,
+                                       IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+                                       NULL,
+                                       0,
+                                       &Drive,
+                                       sizeof(Drive));
+        NtClose(DiskHandle);
+        if (!NT_SUCCESS(Status))
+            break;
+        if (Drive.Layout.PartitionCount >
+            (sizeof(Drive.Bytes) - FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry)) /
+                sizeof(PARTITION_INFORMATION_EX))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+
+        for (i = 0; i < Drive.Layout.PartitionCount; i++)
+        {
+            UCHAR Candidate[EFI_HARDDRIVE_NODE_SIZE];
+
+            if (Drive.Layout.PartitionEntry[i].PartitionNumber == 0 ||
+                (Drive.Layout.PartitionEntry[i].PartitionStyle != PARTITION_STYLE_GPT &&
+                 Drive.Layout.PartitionEntry[i].PartitionStyle != PARTITION_STYLE_MBR))
+            {
+                continue;
+            }
+
+            Status = GetFirmwarePartitionNode(DiskNumber,
+                                              Drive.Layout.PartitionEntry[i].PartitionNumber,
+                                              Candidate);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            if (RtlEqualMemory(Candidate, PartitionNode, sizeof(Candidate)))
+            {
+                *Present = TRUE;
+                break;
+            }
+        }
+
+        if (!NT_SUCCESS(Status) || *Present)
+            break;
+    }
+
+    NtClose(DirectoryHandle);
+    return Status;
+}
+
+static
 NTSTATUS
 InstallFirmwareBootEntry(
     _In_ PCUNICODE_STRING SystemRootPath,
-    _In_ BOOLEAN AfterWindows)
+    _In_ BOOLEAN AfterWindows,
+    _In_ BOOLEAN CleanupStaleEntries)
 {
     STORAGE_DEVICE_NUMBER DeviceNumber;
     UCHAR Option[EFI_LOAD_OPTION_MAX];
     UCHAR Existing[EFI_LOAD_OPTION_MAX];
     USHORT Order[EFI_BOOT_ORDER_MAX / sizeof(USHORT) + 1];
+    USHORT Stale[EFI_BOOT_ORDER_MAX / sizeof(USHORT)];
     PUCHAR FilePath, Node;
     WCHAR Name[16];
-    ULONG DescriptionSize, FileSize, OptionSize, Length, OrderCount, Number = 0, Position = 0, i, j;
+    ULONG DescriptionSize, FileSize, OptionSize, Length, OrderCount, Number = 0, Position = 0;
+    ULONG StaleCount = 0, StaleIndex, i, j;
     USHORT FilePathLength;
     BOOLEAN Found = FALSE, PrivilegeSet = FALSE;
     NTSTATUS Status;
@@ -1697,18 +1933,46 @@ InstallFirmwareBootEntry(
         Length = 0;
         Status = STATUS_SUCCESS;
     }
+    if (NT_SUCCESS(Status) &&
+        (Length > EFI_BOOT_ORDER_MAX || Length % sizeof(USHORT) != 0))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
     OrderCount = Length / sizeof(USHORT);
 
-    for (i = 0; NT_SUCCESS(Status) && i < OrderCount && !Found; i++)
+    for (i = 0; NT_SUCCESS(Status) && i < OrderCount; i++)
     {
+        UCHAR PartitionNode[EFI_HARDDRIVE_NODE_SIZE];
+        BOOLEAN Present;
+
         RtlStringCchPrintfW(Name, ARRAYSIZE(Name), L"Boot%04X", Order[i]);
         Length = sizeof(Existing);
-        if (NT_SUCCESS(QueryFirmwareVariable(Name, Existing, &Length)) &&
-            IsSameLoadOption(Existing, Length, FilePath, FilePathLength))
+        if (!NT_SUCCESS(QueryFirmwareVariable(Name, Existing, &Length)))
+            continue;
+
+        if (IsSameLoadOption(Existing, Length, FilePath, FilePathLength))
         {
-            Number = Order[i];
+            if (!Found)
+                Number = Order[i];
             Found = TRUE;
+            continue;
         }
+
+        if (!CleanupStaleEntries ||
+            !IsLiberNTBootManagerOption(Existing, Length, PartitionNode))
+            continue;
+
+        Status = IsFirmwarePartitionPresent(PartitionNode, &Present);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Cannot verify firmware boot partition for %S (Status 0x%08lx); keeping the entry\n",
+                    Name, Status);
+            Status = STATUS_SUCCESS;
+            continue;
+        }
+
+        if (!Present)
+            Stale[StaleCount++] = Order[i];
     }
 
     if (NT_SUCCESS(Status) && !Found)
@@ -1727,18 +1991,30 @@ InstallFirmwareBootEntry(
 
     if (NT_SUCCESS(Status))
     {
+        for (i = 0, j = 0; i < OrderCount; i++)
+        {
+            BOOLEAN Remove = (Order[i] == Number);
+
+            for (StaleIndex = 0; !Remove && StaleIndex < StaleCount; StaleIndex++)
+                Remove = (Order[i] == Stale[StaleIndex]);
+
+            if (!Remove)
+                Order[j++] = Order[i];
+        }
+        OrderCount = j;
+        if (OrderCount >= EFI_BOOT_ORDER_MAX / sizeof(USHORT))
+            Status = STATUS_BUFFER_TOO_SMALL;
+    }
+
+    if (NT_SUCCESS(Status))
+    {
         RtlStringCchPrintfW(Name, ARRAYSIZE(Name), L"Boot%04X", Number);
         Status = SetFirmwareVariable(Name, Option, OptionSize);
     }
 
     if (NT_SUCCESS(Status))
     {
-        for (i = 0, j = 0; i < OrderCount; i++)
-        {
-            if (Order[i] != Number)
-                Order[j++] = Order[i];
-        }
-        for (i = 0; AfterWindows && i < j; i++)
+        for (i = 0; AfterWindows && i < OrderCount; i++)
         {
             RtlStringCchPrintfW(Name, ARRAYSIZE(Name), L"Boot%04X", Order[i]);
             Length = sizeof(Existing);
@@ -1749,9 +2025,26 @@ InstallFirmwareBootEntry(
                 break;
             }
         }
-        RtlMoveMemory(&Order[Position + 1], &Order[Position], (j - Position) * sizeof(USHORT));
+        RtlMoveMemory(&Order[Position + 1],
+                      &Order[Position],
+                      (OrderCount - Position) * sizeof(USHORT));
         Order[Position] = (USHORT)Number;
-        Status = SetFirmwareVariable(L"BootOrder", Order, (j + 1) * sizeof(USHORT));
+        Status = SetFirmwareVariable(L"BootOrder", Order, (OrderCount + 1) * sizeof(USHORT));
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        for (i = 0; i < StaleCount; i++)
+        {
+            RtlStringCchPrintfW(Name, ARRAYSIZE(Name), L"Boot%04X", Stale[i]);
+            Status = DeleteFirmwareVariable(Name);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("Cannot delete stale firmware boot option %S (Status 0x%08lx)\n",
+                        Name, Status);
+                Status = STATUS_SUCCESS;
+            }
+        }
     }
 
     RtlAdjustPrivilege(SE_SYSTEM_ENVIRONMENT_PRIVILEGE, PrivilegeSet, FALSE, &PrivilegeSet);
@@ -1765,6 +2058,7 @@ InstallBcdFromTemplate(
     _In_ PCUNICODE_STRING SourceRootPath,
     _In_ PCUNICODE_STRING DestinationArcPath,
     _In_ BOOLEAN AfterWindows,
+    _In_ BOOLEAN CleanupStaleEntries,
     _Out_opt_ PBOOLEAN FirmwareEntry,
     _Out_ PNTSTATUS Status)
 {
@@ -1823,7 +2117,7 @@ InstallBcdFromTemplate(
         return TRUE;
     }
 
-    EntryStatus = InstallFirmwareBootEntry(SystemRootPath, AfterWindows);
+    EntryStatus = InstallFirmwareBootEntry(SystemRootPath, AfterWindows, CleanupStaleEntries);
     if (!NT_SUCCESS(EntryStatus))
         DPRINT1("Writing the firmware boot entry failed (Status %lx)\n", EntryStatus);
     else if (FirmwareEntry)
@@ -1837,7 +2131,8 @@ InstallEfiSystemPartition(
     _In_ PCUNICODE_STRING SystemRootPath,
     _In_ PCUNICODE_STRING SourceRootPath,
     _In_ PCUNICODE_STRING DestinationArcPath,
-    _In_ BOOLEAN AfterWindows)
+    _In_ BOOLEAN AfterWindows,
+    _In_ BOOLEAN CleanupStaleEntries)
 {
     NTSTATUS Status;
     WCHAR SrcDir[MAX_PATH];
@@ -1861,6 +2156,7 @@ InstallEfiSystemPartition(
     }
 
     if (InstallBcdFromTemplate(SystemRootPath, SourceRootPath, DestinationArcPath, AfterWindows,
+                               CleanupStaleEntries,
                                &FirmwareEntry, &Status))
     {
         if (NT_SUCCESS(Status) && FallbackKept && !FirmwareEntry)
@@ -1914,7 +2210,7 @@ InstallFatBootcodeToPartition(
         return Status;
     }
 
-    InstallBcdFromTemplate(SystemRootPath, SourceRootPath, DestinationArcPath, FALSE, NULL, &Status);
+    InstallBcdFromTemplate(SystemRootPath, SourceRootPath, DestinationArcPath, FALSE, TRUE, NULL, &Status);
 
     /* Prepare for possibly updating 'freeldr.ini' */
     DoesFreeLdrExist = DoesFileExist_2(SystemRootPath->Buffer, L"freeldr.ini");
@@ -2471,8 +2767,11 @@ InstallBootManagerAndBootEntriesWorker(
     UCHAR InstallType = (Options & 0x03);
 
     if (DiskStyle == PARTITION_STYLE_GPT)
-        return InstallEfiSystemPartition(SystemRootPath, SourceRootPath, DestinationArcPath,
-                                         !!(Options & BOOT_OPTION_AFTER_WINDOWS));
+        return InstallEfiSystemPartition(SystemRootPath,
+                                         SourceRootPath,
+                                         DestinationArcPath,
+                                         !!(Options & BOOT_OPTION_AFTER_WINDOWS),
+                                         !(Options & BOOT_OPTION_SKIP_STALE_FIRMWARE_ENTRIES));
 
     // FIXME: We currently only support BIOS-based PCs
     // TODO: Support other platforms

@@ -872,13 +872,23 @@ VOID
 SmpLoadBootConfigurationStore(
     _In_ PUNICODE_STRING SystemPartition)
 {
-    static const PCWSTR StorePaths[] = { L"\\EFI\\LiberNT\\Boot\\BCD", L"\\Boot\\BCD" };
+    static const PCWSTR StorePaths[] =
+    {
+        L"\\EFI\\LiberNT\\Boot\\BCD",
+        L"\\EFI\\Microsoft\\Boot\\BCD",
+        L"\\Boot\\BCD"
+    };
     static BOOLEAN Attempted;
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\BCD00000000");
-    OBJECT_ATTRIBUTES KeyAttributes, FileAttributes;
+    UNICODE_STRING SetupKeyName = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\Setup");
+    UNICODE_STRING SetupValueName = RTL_CONSTANT_STRING(L"SystemSetupInProgress");
+    OBJECT_ATTRIBUTES KeyAttributes, FileAttributes, SetupKeyAttributes;
     FILE_BASIC_INFORMATION BasicInfo;
+    KEY_VALUE_PARTIAL_INFORMATION ValueInfo;
     UNICODE_STRING FileName;
+    HANDLE SetupKeyHandle;
     WCHAR Buffer[MAX_PATH];
+    ULONG ResultLength;
     BOOLEAN OldState;
     NTSTATUS Status;
     ULONG i;
@@ -886,6 +896,24 @@ SmpLoadBootConfigurationStore(
     if (Attempted)
         return;
     Attempted = TRUE;
+
+    InitializeObjectAttributes(&SetupKeyAttributes, &SetupKeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(NtOpenKey(&SetupKeyHandle, KEY_READ, &SetupKeyAttributes)))
+    {
+        Status = NtQueryValueKey(SetupKeyHandle,
+                                 &SetupValueName,
+                                 KeyValuePartialInformation,
+                                 &ValueInfo,
+                                 sizeof(ValueInfo),
+                                 &ResultLength);
+        NtClose(SetupKeyHandle);
+        if (NT_SUCCESS(Status) && ValueInfo.Type == REG_DWORD &&
+            ResultLength >= FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG) &&
+            *(PULONG)ValueInfo.Data != 0)
+        {
+            return;
+        }
+    }
 
     InitializeObjectAttributes(&KeyAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
     for (i = 0; i < RTL_NUMBER_OF(StorePaths); i++)

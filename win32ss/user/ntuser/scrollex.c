@@ -432,7 +432,15 @@ ScrollChildren:
       }
    }
 
-   if (RgnUpdate && (flags & (SW_INVALIDATE | SW_ERASE)))
+   if (gbCompositionEnabled && (flags & (SW_INVALIDATE | SW_ERASE)))
+   {
+      co_UserRedrawWindow( Window,
+                           NULL,
+                           NULL,
+                           RDW_INVALIDATE | RDW_ALLCHILDREN |
+                           ((flags & SW_ERASE) ? RDW_ERASE : 0) );
+   }
+   else if (RgnUpdate && (flags & (SW_INVALIDATE | SW_ERASE)))
    {
       co_UserRedrawWindow( Window,
                            NULL,

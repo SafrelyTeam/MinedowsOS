@@ -1258,6 +1258,8 @@ InbvGopHandleBootBitmap(VOID)
     if ((Width == 0) || (Height == 0))
         return FALSE;
 
+    InbvSolidColorFill(0, 0, DisplayInfo.Width - 1, DisplayInfo.Height - 1, BV_COLOR_BLACK);
+
     InbvSetTextColor(BV_COLOR_WHITE);
     InbvInstallDisplayStringFilter(InbvGopDisplayFilter);
 

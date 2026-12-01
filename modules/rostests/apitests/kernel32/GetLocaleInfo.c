@@ -106,13 +106,8 @@ static void Test_GetLocaleInfoEx(void)
     pGetLocaleInfoEx = (FN_GetLocaleInfoEx*)GetProcAddress(hmodKernel32, "GetLocaleInfoEx");
     if (pGetLocaleInfoEx == NULL)
     {
-        hmodKernel32 = LoadLibraryW(L"kernel32_vista.dll");
-        pGetLocaleInfoEx = (FN_GetLocaleInfoEx*)GetProcAddress(hmodKernel32, "GetLocaleInfoEx");
-        if (pGetLocaleInfoEx == NULL)
-        {
-            skip("GetLocaleInfoEx not found in kernel32.dll\n");
-            return;
-        }
+        skip("GetLocaleInfoEx not found in kernel32.dll\n");
+        return;
     }
 
     // Test normal usage

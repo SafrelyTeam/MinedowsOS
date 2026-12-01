@@ -188,8 +188,10 @@ Uart16550Initialize(
     if (Port == NULL || Address == NULL || BaudRate == 0)
         return STATUS_INVALID_PARAMETER;
 
-    if (!Uart16550DoesPortExist(Address))
-        return STATUS_NOT_FOUND;
+    /* Do not reject the port based on the existence probe: virtual UARTs
+       (e.g. VMware serial-over-pipe) often fail the loopback/scratch tests
+       even though I/O works. Proceed and let the caller handle failures. */
+    (VOID)Uart16550DoesPortExist(Address);
 
     /* Initialize port data */
     Port->Address  = Address;

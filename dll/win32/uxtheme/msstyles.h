@@ -29,10 +29,15 @@
 
 #define DEFAULT_TRANSPARENT_COLOR RGB(255, 0, 255)
 
+#define TP_BINARY 0x00000001u
+#define TMT_FILENAME_LITE 243
+
 typedef struct _THEME_PROPERTY {
     int iPrimitiveType;
     int iPropertyId;
     PROPERTYORIGIN origin;
+    DWORD dwFlags;
+    ULONG_PTR uValueId;
 
     LPCWSTR lpValue;
     DWORD dwValueLen;
@@ -73,12 +78,44 @@ typedef struct _THEME_IMAGE {
     struct _THEME_IMAGE *next;
 } THEME_IMAGE, *PTHEME_IMAGE;
 
+typedef struct _AMAP_ANIMATION {
+    int iStoryboardId;
+    int iTargetId;
+    DWORD dwFlags;
+    DWORD dwTransformCount;
+    DWORD dwStaggerDelay;
+    DWORD dwStaggerDelayCap;
+    float rStaggerDelayFactor;
+    LONG zOrder;
+    LONG backgroundPartId;
+    LONG tuningLevel;
+    float rPerspective;
+    const BYTE *transforms;
+    DWORD cbTransforms;
+    struct _AMAP_ANIMATION *next;
+} AMAP_ANIMATION, *PAMAP_ANIMATION;
+
+typedef struct _AMAP_TIMINGFUNCTION {
+    int iId;
+    TA_CUBIC_BEZIER cubic;
+    struct _AMAP_TIMINGFUNCTION *next;
+} AMAP_TIMINGFUNCTION, *PAMAP_TIMINGFUNCTION;
+
+typedef struct _THEME_AMAP {
+    PAMAP_ANIMATION animations;
+    PAMAP_TIMINGFUNCTION timingFunctions;
+} THEME_AMAP, *PTHEME_AMAP;
+
 typedef struct _THEME_FILE {
     LONG refcount;
     HMODULE hTheme;
+    WORD wVersion;
+    BOOL parsed;
     WCHAR szThemeFile[MAX_PATH];
     LPWSTR pszAvailColors;
     LPWSTR pszAvailSizes;
+    LPWSTR *variantClasses;
+    DWORD variantClassCount;
 
     LPWSTR pszSelectedColor;
     LPWSTR pszSelectedSize;
@@ -86,12 +123,19 @@ typedef struct _THEME_FILE {
     PTHEME_CLASS classes;
     PTHEME_PROPERTY metrics;
     PTHEME_IMAGE images;
+    PTHEME_AMAP amap;
 } THEME_FILE, *PTHEME_FILE;
 
 typedef struct _UXINI_FILE *PUXINI_FILE;
 
 HRESULT MSSTYLES_OpenThemeFile(LPCWSTR lpThemeFile, LPCWSTR pszColorName, LPCWSTR pszSizeName, PTHEME_FILE *tf);
 void MSSTYLES_CloseThemeFile(PTHEME_FILE tf);
+void MSSTYLES_LoadAmap(PTHEME_FILE tf);
+DWORD MSSTYLES_AmapReadU32(const BYTE *p);
+PAMAP_ANIMATION MSSTYLES_FindAnimation(PTHEME_FILE tf, int iStoryboardId, int iTargetId);
+PAMAP_TIMINGFUNCTION MSSTYLES_FindTimingFunction(PTHEME_FILE tf, int iId);
+
+void MSSTYLES_ParseTheme(PTHEME_FILE tf, BOOL setMetrics);
 HRESULT MSSTYLES_SetActiveTheme(PTHEME_FILE tf, BOOL setMetrics);
 BOOL MSSTYLES_ReapplyActiveThemeMetrics(void);
 PTHEME_CLASS MSSTYLES_OpenThemeClass(LPCWSTR pszAppName, LPCWSTR pszClassList, UINT dpi);
@@ -113,6 +157,9 @@ PTHEME_PARTSTATE MSSTYLES_FindPartState(PTHEME_CLASS tc, int iPartId, int iState
 PTHEME_PROPERTY MSSTYLES_FindProperty(PTHEME_CLASS tc, int iPartId, int iStateId, int iPropertyPrimitive, int iPropertyId);
 PTHEME_PROPERTY MSSTYLES_FindMetric(PTHEME_CLASS tc, int iPropertyPrimitive, int iPropertyId);
 HBITMAP MSSTYLES_LoadBitmap(PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha, BOOL *hasDefaultTransparentColour);
+BOOL MSSTYLES_GetPropertyResourceId(PTHEME_PROPERTY tp, ULONG_PTR *uId);
+BOOL MSSTYLES_GetPropertyStream(PTHEME_PROPERTY tp, LPCVOID *ppvStream, DWORD *pcbStream, HINSTANCE hInst);
+HBITMAP MSSTYLES_LoadBitmapProperty(PTHEME_CLASS tc, PTHEME_PROPERTY tp, BOOL* hasAlpha, BOOL *hasDefaultTransparentColour);
 #ifdef __REACTOS__
 extern CRITICAL_SECTION MSSTYLES_ImageLock;
 #endif
@@ -120,6 +167,9 @@ extern CRITICAL_SECTION MSSTYLES_ImageLock;
 #if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
 EXTERN_C BOOL MSSTYLES_TryLoadPng(HINSTANCE theme, LPCWSTR file, LPCWSTR type,
                                   HBITMAP *bitmap);
+EXTERN_C BOOL MSSTYLES_TryLoadPngById(HINSTANCE theme, ULONG_PTR id, LPCWSTR type,
+                                      HBITMAP *bitmap);
+EXTERN_C BOOL MSSTYLES_LoadPngFromStream(LPCVOID data, DWORD size, HBITMAP *bitmap);
 EXTERN_C BOOL prepare_png_alpha(HBITMAP bitmap, BOOL *has_alpha);
 #endif
 

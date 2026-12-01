@@ -270,6 +270,11 @@ ExRefreshTimeZoneInformation(
 CODE_SEG("INIT")
 VOID
 NTAPI
+ExpInitializeWorkQueues(VOID);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
 ExpInitializeWorkerThreads(VOID);
 
 VOID

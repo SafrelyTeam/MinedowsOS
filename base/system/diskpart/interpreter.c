@@ -99,6 +99,107 @@ COMMAND cmds[] =
 
 /* FUNCTIONS *****************************************************************/
 
+static INT
+MatchKeyword(
+    _In_ PWSTR Token,
+    _In_ PWSTR Keyword)
+{
+    SIZE_T TokenLength = wcslen(Token);
+    SIZE_T KeywordLength = wcslen(Keyword);
+
+    if (TokenLength == 0 || TokenLength > KeywordLength)
+        return 0;
+
+    if (_wcsnicmp(Token, Keyword, TokenLength) != 0)
+        return 0;
+
+    return (TokenLength == KeywordLength) ? 2 : 1;
+}
+
+PCOMMAND
+ResolveCommand(
+    _In_ INT argc,
+    _In_ PWSTR *argv,
+    _Out_opt_ PBOOL pbAmbiguous,
+    _Out_writes_opt_(argc) PWSTR *ResolvedArgv)
+{
+    PCOMMAND Best = NULL;
+    PCOMMAND Command;
+    PWSTR BestKeywords[3] = {NULL, NULL, NULL};
+    PWSTR Keywords[3];
+    BOOL BestIsGroup = FALSE;
+    BOOL Ambiguous = FALSE;
+    INT BestDepth = 0;
+    INT BestScore = -1;
+    INT Depth, Score, Match, i;
+
+    if (pbAmbiguous)
+        *pbAmbiguous = FALSE;
+
+    if (argc < 1)
+        return NULL;
+
+    for (Command = cmds; Command->cmd1; Command++)
+    {
+        Keywords[0] = Command->cmd1;
+        Keywords[1] = Command->cmd2;
+        Keywords[2] = Command->cmd3;
+
+        Depth = 0;
+        Score = 0;
+        for (i = 0; i < 3 && i < argc; i++)
+        {
+            if (Keywords[i] == NULL)
+                break;
+
+            Match = MatchKeyword(argv[i], Keywords[i]);
+            if (Match == 0)
+                break;
+
+            Score += Match;
+            Depth++;
+        }
+
+        if (Depth == 0)
+            continue;
+
+        if ((Depth > BestDepth) ||
+            (Depth == BestDepth &&
+             (Score > BestScore ||
+              (Score == BestScore && Command->func == NULL && !BestIsGroup))))
+        {
+            Best = Command;
+            BestKeywords[0] = Keywords[0];
+            BestKeywords[1] = Keywords[1];
+            BestKeywords[2] = Keywords[2];
+            BestDepth = Depth;
+            BestScore = Score;
+            BestIsGroup = (Command->func == NULL);
+            Ambiguous = FALSE;
+        }
+        else if (Depth == BestDepth && Score == BestScore &&
+                 BestIsGroup == (Command->func == NULL) &&
+                 Best != NULL && Best->func != Command->func)
+        {
+            Ambiguous = TRUE;
+        }
+    }
+
+    if (pbAmbiguous)
+        *pbAmbiguous = Ambiguous;
+
+    if (ResolvedArgv && Best)
+    {
+        for (i = 0; i < argc; i++)
+            ResolvedArgv[i] = argv[i];
+
+        for (i = 0; i < BestDepth; i++)
+            ResolvedArgv[i] = BestKeywords[i];
+    }
+
+    return Best;
+}
+
 /*
  * InterpretCmd(char *cmd_line, char *arg_line):
  * compares the command name to a list of available commands, and
@@ -110,9 +211,8 @@ InterpretCmd(
     LPWSTR *argv)
 {
     PCOMMAND cmdptr;
-    PCOMMAND cmdptr1 = NULL;
-    PCOMMAND cmdptr2 = NULL;
-    PCOMMAND cmdptr3 = NULL;
+    LPWSTR resolved_argv[MAX_ARGS_COUNT];
+    BOOL bAmbiguous;
 
     /* If no args provided */
     if (argc < 1)
@@ -126,52 +226,23 @@ InterpretCmd(
     if (_wcsicmp(argv[0], L"rem") == 0)
         return EXIT_SUCCESS;
 
-    /* Scan internal command table */
-    for (cmdptr = cmds; cmdptr->cmd1; cmdptr++)
+    cmdptr = ResolveCommand(argc, argv, &bAmbiguous, resolved_argv);
+    if (cmdptr == NULL)
     {
-        if ((cmdptr1 == NULL) &&
-            (cmdptr->cmd1 != NULL) && (_wcsicmp(argv[0], cmdptr->cmd1) == 0))
-            cmdptr1 = cmdptr;
-
-        if ((cmdptr2 == NULL) &&
-            (argc >= 2) &&
-            (cmdptr->cmd1 != NULL) && (_wcsicmp(argv[0], cmdptr->cmd1) == 0) &&
-            (cmdptr->cmd2 != NULL) && (_wcsicmp(argv[1], cmdptr->cmd2) == 0))
-            cmdptr2 = cmdptr;
-
-        if ((cmdptr3 == NULL) &&
-            (argc >= 3) &&
-            (cmdptr->cmd1 != NULL) && (_wcsicmp(argv[0], cmdptr->cmd1) == 0) &&
-            (cmdptr->cmd2 != NULL) && (_wcsicmp(argv[1], cmdptr->cmd2) == 0) &&
-            (cmdptr->cmd3 != NULL) && (_wcsicmp(argv[2], cmdptr->cmd3) == 0))
-            cmdptr3 = cmdptr;
+        HelpCommandList();
+        return EXIT_SUCCESS;
     }
 
-    if (cmdptr3 != NULL)
+    if (bAmbiguous)
     {
-        if (cmdptr3->func == NULL)
-            return HelpCommand(cmdptr3);
-        else
-            return cmdptr3->func(argc, argv);
-    }
-    else if (cmdptr2 != NULL)
-    {
-        if (cmdptr2->func == NULL)
-            return HelpCommand(cmdptr2);
-        else
-            return cmdptr2->func(argc, argv);
-    }
-    else if (cmdptr1 != NULL)
-    {
-        if (cmdptr1->func == NULL)
-            return HelpCommand(cmdptr1);
-        else
-            return cmdptr1->func(argc, argv);
+        ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
+        return EXIT_SYNTAX;
     }
 
-    HelpCommandList();
+    if (cmdptr->func == NULL)
+        return HelpCommand(cmdptr);
 
-    return EXIT_SUCCESS;
+    return cmdptr->func(argc, resolved_argv);
 }
 
 
@@ -243,6 +314,7 @@ InterpretMain(VOID)
     {
         args_count = 0;
         memset(args_vector, 0, sizeof(args_vector));
+        bWhiteSpace = TRUE;
 
         /* Shown just before the input where the user places commands */
         ConResPuts(StdOut, IDS_APP_PROMPT);

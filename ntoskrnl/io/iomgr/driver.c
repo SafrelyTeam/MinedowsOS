@@ -1410,6 +1410,7 @@ IopInitializeBuiltinDriver(IN PLDR_DATA_TABLE_ENTRY BootLdrEntry)
     Status = IopCheckSafeBootDriver(serviceHandle);
     if (!NT_SUCCESS(Status))
     {
+        IopBootLogDriverEvent(L"Did not load boot driver (blocked by SafeBoot)", ModuleName, Status);
         DPRINT1("Boot driver '%wZ' not loaded (blocked by SafeBoot)\n", ModuleName);
         ZwClose(serviceHandle);
         return FALSE;
@@ -1430,19 +1431,43 @@ IopInitializeBuiltinDriver(IN PLDR_DATA_TABLE_ENTRY BootLdrEntry)
     }
     if (NextEntry == &PsLoadedModuleList)
     {
+        IopBootLogDriverEvent(L"Did not load boot driver (module not found)", ModuleName, STATUS_OBJECT_NAME_NOT_FOUND);
         DPRINT1("Boot driver '%wZ' not found in PsLoadedModuleList\n", ModuleName);
         ZwClose(serviceHandle);
         return FALSE;
     }
 
+    UNICODE_STRING BootDriverName;
+    RtlZeroMemory(&BootDriverName, sizeof(BootDriverName));
+    NTSTATUS bootDriverNameStatus = IopGetDriverNames(serviceHandle, &BootDriverName, NULL);
+    BOOLEAN haveBootDriverName = NT_SUCCESS(bootDriverNameStatus);
+    PUNICODE_STRING logDriverName = haveBootDriverName ? &BootDriverName : ModuleName;
+
+    if (!haveBootDriverName)
+        IopBootLogDriverEvent(L"Boot driver name lookup failed", ModuleName, bootDriverNameStatus);
+
+    IopBootLogDriverEvent(L"Loading boot driver", logDriverName, STATUS_SUCCESS);
+
     /*
      * Initialize the driver
      */
-    NTSTATUS driverEntryStatus;
+    NTSTATUS driverEntryStatus = STATUS_SUCCESS;
     Status = IopInitializeDriverModule(LdrEntry,
                                        serviceHandle,
                                        &DriverObject,
                                        &driverEntryStatus);
+
+    if (!NT_SUCCESS(driverEntryStatus))
+        IopBootLogDriverEvent(L"DriverEntry failed for boot driver", logDriverName, driverEntryStatus);
+
+    IopBootLogDriverEvent(NT_SUCCESS(Status) && NT_SUCCESS(driverEntryStatus)
+                              ? L"Loaded boot driver"
+                              : L"Did not load boot driver",
+                          logDriverName,
+                          NT_SUCCESS(Status) ? driverEntryStatus : Status);
+
+    if (haveBootDriverName)
+        RtlFreeUnicodeString(&BootDriverName);
 
     if (!NT_SUCCESS(Status))
     {
@@ -3051,12 +3076,15 @@ IopLoadDriverWithImage(
         return Status;
     }
 
+    IopBootLogDriverEvent(L"Loading driver", &DriverName, STATUS_SUCCESS);
+
     do
     {
         Status = IopAcquireDriverLoadSlot(&DriverName, &LoadSlot);
     } while (Status == STATUS_RETRY);
     if (!NT_SUCCESS(Status))
     {
+        IopBootLogDriverEvent(L"Did not load driver (load slot unavailable)", &DriverName, Status);
         RtlFreeUnicodeString(&DriverName);
         RtlFreeUnicodeString(&ImagePath);
         return Status;
@@ -3070,6 +3098,7 @@ IopLoadDriverWithImage(
                                      NULL, (PVOID *)DriverObject);
     if (NT_SUCCESS(Status))
     {
+        IopBootLogDriverEvent(L"Loaded driver (already loaded)", &DriverName, STATUS_SUCCESS);
         IopReleaseDriverLoadSlot(LoadSlot);
         RtlFreeUnicodeString(&DriverName);
         RtlFreeUnicodeString(&ImagePath);
@@ -3077,8 +3106,6 @@ IopLoadDriverWithImage(
             *AlreadyLoaded = TRUE;
         return STATUS_SUCCESS;
     }
-
-    RtlFreeUnicodeString(&DriverName);
 
     /*
      * Load the driver module
@@ -3098,8 +3125,10 @@ IopLoadDriverWithImage(
 
     if (!NT_SUCCESS(Status))
     {
+        IopBootLogDriverEvent(L"Did not load driver (image load failed)", &DriverName, Status);
         DPRINT("MmLoadSystemImage() failed (Status %lx)\n", Status);
         IopReleaseDriverLoadSlot(LoadSlot);
+        RtlFreeUnicodeString(&DriverName);
         return Status;
     }
 
@@ -3112,12 +3141,22 @@ IopLoadDriverWithImage(
     {
         DPRINT1("IopInitializeDriverModule() failed (Status %lx)\n", Status);
     }
+    if (!NT_SUCCESS(driverEntryStatus))
+        IopBootLogDriverEvent(L"DriverEntry failed for driver", &DriverName, driverEntryStatus);
     if (DriverEntryStatus != NULL)
         *DriverEntryStatus = driverEntryStatus;
+
+    IopBootLogDriverEvent(NT_SUCCESS(Status) && NT_SUCCESS(driverEntryStatus)
+                              ? L"Loaded driver"
+                              : L"Did not load driver",
+                          &DriverName,
+                          NT_SUCCESS(Status) ? driverEntryStatus : Status);
 
     IopReleaseDriverLoadSlot(LoadSlot);
     /* Reinitializers may load drivers themselves; never call them with a slot. */
     if (PnpSystemInit) IopReinitializeDrivers();
+
+    RtlFreeUnicodeString(&DriverName);
 
     return Status;
 }

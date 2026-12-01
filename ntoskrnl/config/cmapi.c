@@ -2170,6 +2170,14 @@ CmFlushKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
             /* Fail */
             Status = STATUS_REGISTRY_IO_FAILED;
         }
+        else
+        {
+            /* Force the file buffers to disk so changes survive a reboot */
+            IO_STATUS_BLOCK IoStatus;
+            ZwFlushBuffersFile(CmHive->FileHandles[HFILE_TYPE_PRIMARY], &IoStatus);
+            if (CmHive->FileHandles[HFILE_TYPE_LOG])
+                ZwFlushBuffersFile(CmHive->FileHandles[HFILE_TYPE_LOG], &IoStatus);
+        }
 
         /* Release the flush lock */
         CmpUnlockHiveFlusher(CmHive);

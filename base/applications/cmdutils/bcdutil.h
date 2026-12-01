@@ -23,6 +23,16 @@ BcdOpenStoreFile(
     _Out_ PHKEY Store);
 
 BOOLEAN
+BcdFindStoreFile(
+    _Out_writes_z_(Chars) PWSTR Path,
+    _In_ ULONG Chars);
+
+BOOLEAN
+BcdOpenSystemStore(
+    _In_ BOOLEAN Writable,
+    _Out_ PHKEY Store);
+
+BOOLEAN
 BcdGetDefaultObjectId(
     _In_ HKEY Store,
     _Out_writes_z_(Chars) PWSTR ObjectId,

@@ -8,6 +8,7 @@
 
 #include <win32k.h>
 #include <windowsx.h>
+#include <reactos/dwmframe.h>
 
 DBG_DEFAULT_CHANNEL(UserDefwnd);
 
@@ -966,9 +967,79 @@ UserDrawCaptionButtonWnd(PWND pWnd, HDC hDC, BOOL bDown, ULONG Type)
    UserDrawCaptionButton(pWnd, &WindowRect, pWnd->style, pWnd->ExStyle, hDC, bDown, Type);
 }
 
-VOID
-NC_DrawFrame( HDC hDC, RECT *CurrentRect, BOOL Active, DWORD Style, DWORD ExStyle)
+#define NC_KEY_WOW64_64KEY 0x00000100
+
+static BOOL
+NcSuppressClassicBorders(PWND Wnd)
 {
+    DWORD Value = 0;
+    HANDLE Key;
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING KeyName, ValueName;
+    KEY_VALUE_PARTIAL_INFORMATION Partial;
+    ULONG Length = sizeof(Partial) + sizeof(Value);
+
+    if (AtomDwmLegacyRendering != 0 &&
+        UserGetProp(Wnd, AtomDwmLegacyRendering, FALSE) != NULL)
+        return FALSE;
+    if (AtomDwmForcedLegacyRendering != 0 &&
+        UserGetProp(Wnd, AtomDwmForcedLegacyRendering, FALSE) != NULL)
+        return FALSE;
+    if (IntCompositionHasBasicRendering(Wnd))
+        return FALSE;
+
+    if (AtomDwmBorderColor != 0 &&
+        (ULONG_PTR)UserGetProp(Wnd, AtomDwmBorderColor, FALSE) == DWM_BORDER_COLOR_NONE)
+        return TRUE;
+
+    if (Wnd->ExStyle & WS_EX_MDICHILD)
+        return FALSE;
+
+    if (!gbCompositionEnabled)
+        return FALSE;
+
+    if (RegReadUserSetting(L"Software\\Microsoft\\Windows\\DWM",
+                           L"DisableModernBorders",
+                           REG_DWORD,
+                           &Value,
+                           sizeof(Value)))
+    {
+        return Value == 0;
+    }
+
+    RtlInitUnicodeString(&KeyName, L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows\\DWM");
+    InitializeObjectAttributes(&Attributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | NC_KEY_WOW64_64KEY, &Attributes)))
+        return TRUE;
+
+    RtlInitUnicodeString(&ValueName, L"DisableModernBorders");
+    if (!NT_SUCCESS(ZwQueryValueKey(Key,
+                                    &ValueName,
+                                    KeyValuePartialInformation,
+                                    &Partial,
+                                    Length,
+                                    &Length)) ||
+        Partial.Type != REG_DWORD ||
+        Partial.DataLength != sizeof(Value))
+    {
+        ZwClose(Key);
+        return TRUE;
+    }
+
+    RtlCopyMemory(&Value, Partial.Data, sizeof(Value));
+    ZwClose(Key);
+    return Value == 0;
+}
+
+VOID
+NC_DrawFrame(PWND pWnd, HDC hDC, RECT *CurrentRect, BOOL Active, DWORD Style, DWORD ExStyle)
+{
+   BOOL SuppressBorder = NcSuppressClassicBorders(pWnd);
+
    /* Firstly the "thick" frame */
    if (((Style & WS_THICKFRAME) ||
         ((Style & WS_CAPTION) == WS_CAPTION && UserGetSystemMetrics(SM_CXPADDEDBORDER))) &&
@@ -982,13 +1053,16 @@ NC_DrawFrame( HDC hDC, RECT *CurrentRect, BOOL Active, DWORD Style, DWORD ExStyl
          (UserGetSystemMetrics(SM_CYFRAME) - UserGetSystemMetrics(SM_CYDLGFRAME)) *
          UserGetSystemMetrics(SM_CYBORDER) + UserGetSystemMetrics(SM_CXPADDEDBORDER);
 
-      NtGdiSelectBrush(hDC, IntGetSysColorBrush(Active ? COLOR_ACTIVEBORDER : COLOR_INACTIVEBORDER));
+      if (!SuppressBorder)
+      {
+         NtGdiSelectBrush(hDC, IntGetSysColorBrush(Active ? COLOR_ACTIVEBORDER : COLOR_INACTIVEBORDER));
 
-      /* Draw frame */
-      NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->top, CurrentRect->right - CurrentRect->left, Height, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->top, Width, CurrentRect->bottom - CurrentRect->top, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->bottom, CurrentRect->right - CurrentRect->left, -Height, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect->right, CurrentRect->top, -Width, CurrentRect->bottom - CurrentRect->top, PATCOPY);
+         /* Draw frame */
+         NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->top, CurrentRect->right - CurrentRect->left, Height, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->top, Width, CurrentRect->bottom - CurrentRect->top, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->bottom, CurrentRect->right - CurrentRect->left, -Height, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect->right, CurrentRect->top, -Width, CurrentRect->bottom - CurrentRect->top, PATCOPY);
+      }
 
       RECTL_vInflateRect(CurrentRect, -Width, -Height);
    }
@@ -999,17 +1073,20 @@ NC_DrawFrame( HDC hDC, RECT *CurrentRect, BOOL Active, DWORD Style, DWORD ExStyl
       LONG Width = UserGetSystemMetrics(SM_CXBORDER);
       LONG Height = UserGetSystemMetrics(SM_CYBORDER);
 
-      NtGdiSelectBrush(hDC, IntGetSysColorBrush(
-         (ExStyle & (WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE)) ? COLOR_3DFACE :
-         (ExStyle & WS_EX_STATICEDGE) ? COLOR_WINDOWFRAME :
-         (Style & (WS_DLGFRAME | WS_THICKFRAME)) ? COLOR_3DFACE :
-         COLOR_WINDOWFRAME));
+      if (!SuppressBorder)
+      {
+         NtGdiSelectBrush(hDC, IntGetSysColorBrush(
+            (ExStyle & (WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE)) ? COLOR_3DFACE :
+            (ExStyle & WS_EX_STATICEDGE) ? COLOR_WINDOWFRAME :
+            (Style & (WS_DLGFRAME | WS_THICKFRAME)) ? COLOR_3DFACE :
+            COLOR_WINDOWFRAME));
 
-      /* Draw frame */
-      NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->top, CurrentRect->right - CurrentRect->left, Height, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->top, Width, CurrentRect->bottom - CurrentRect->top, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->bottom, CurrentRect->right - CurrentRect->left, -Height, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect->right, CurrentRect->top, -Width, CurrentRect->bottom - CurrentRect->top, PATCOPY);
+         /* Draw frame */
+         NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->top, CurrentRect->right - CurrentRect->left, Height, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->top, Width, CurrentRect->bottom - CurrentRect->top, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect->left, CurrentRect->bottom, CurrentRect->right - CurrentRect->left, -Height, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect->right, CurrentRect->top, -Width, CurrentRect->bottom - CurrentRect->top, PATCOPY);
+      }
 
       RECTL_vInflateRect(CurrentRect, -Width, -Height);
    }
@@ -1024,6 +1101,7 @@ VOID UserDrawCaptionBar(
    RECT WindowRect, CurrentRect, TempRect;
    HPEN PreviousPen;
    BOOL Gradient = FALSE;
+   BOOL SuppressBorder;
    PCURICON_OBJECT pIcon = NULL;
 
    if (!(Flags & DC_NOVISIBLE) && !IntIsWindowVisible(pWnd)) return;
@@ -1032,6 +1110,14 @@ VOID UserDrawCaptionBar(
 
    Style = pWnd->style;
    ExStyle = pWnd->ExStyle;
+    if ((AtomDwmNcRenderingPolicy != 0 &&
+     (ULONG_PTR)UserGetProp(pWnd, AtomDwmNcRenderingPolicy, FALSE) ==
+         DWM_NC_RENDERING_DISABLED) ||
+    (AtomDwmForcedBasicTheme != 0 &&
+     UserGetProp(pWnd, AtomDwmForcedBasicTheme, FALSE) != NULL))
+        return;
+
+    SuppressBorder = NcSuppressClassicBorders(pWnd);
 
    IntGetWindowRect(pWnd, &WindowRect);
 
@@ -1040,28 +1126,31 @@ VOID UserDrawCaptionBar(
    CurrentRect.bottom = WindowRect.bottom - WindowRect.top;
 
    /* Draw outer edge */
-   if (UserHasWindowEdge(Style, ExStyle))
+   if (!SuppressBorder)
    {
-      DrawEdge(hDC, &CurrentRect, EDGE_RAISED, BF_RECT | BF_ADJUST);
-   }
-   else if (ExStyle & WS_EX_STATICEDGE)
-   {
+      if (UserHasWindowEdge(Style, ExStyle))
+      {
+         DrawEdge(hDC, &CurrentRect, EDGE_RAISED, BF_RECT | BF_ADJUST);
+      }
+      else if (ExStyle & WS_EX_STATICEDGE)
+      {
 #if 0
-      DrawEdge(hDC, &CurrentRect, BDR_SUNKENINNER, BF_RECT | BF_ADJUST | BF_FLAT);
+         DrawEdge(hDC, &CurrentRect, BDR_SUNKENINNER, BF_RECT | BF_ADJUST | BF_FLAT);
 #else
-      NtGdiSelectBrush(hDC, IntGetSysColorBrush(COLOR_BTNSHADOW));
-      NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.top, CurrentRect.right - CurrentRect.left, 1, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.top, 1, CurrentRect.bottom - CurrentRect.top, PATCOPY);
+         NtGdiSelectBrush(hDC, IntGetSysColorBrush(COLOR_BTNSHADOW));
+         NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.top, CurrentRect.right - CurrentRect.left, 1, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.top, 1, CurrentRect.bottom - CurrentRect.top, PATCOPY);
 
-      NtGdiSelectBrush(hDC, IntGetSysColorBrush(COLOR_BTNHIGHLIGHT));
-      NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.bottom - 1, CurrentRect.right - CurrentRect.left, 1, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect.right - 1, CurrentRect.top, 1, CurrentRect.bottom - CurrentRect.top, PATCOPY);
+         NtGdiSelectBrush(hDC, IntGetSysColorBrush(COLOR_BTNHIGHLIGHT));
+         NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.bottom - 1, CurrentRect.right - CurrentRect.left, 1, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect.right - 1, CurrentRect.top, 1, CurrentRect.bottom - CurrentRect.top, PATCOPY);
 
-      RECTL_vInflateRect(&CurrentRect, -1, -1);
+         RECTL_vInflateRect(&CurrentRect, -1, -1);
 #endif
+      }
    }
 
-   if (Flags & DC_FRAME) NC_DrawFrame(hDC, &CurrentRect, (Flags & DC_ACTIVE), Style, ExStyle);
+   if (Flags & DC_FRAME) NC_DrawFrame(pWnd, hDC, &CurrentRect, (Flags & DC_ACTIVE), Style, ExStyle);
 
    /* Draw caption */
    if ((Style & WS_CAPTION) == WS_CAPTION)
@@ -1107,7 +1196,7 @@ VOID UserDrawCaptionBar(
          }
       }
 
-      if (!(Style & WS_MINIMIZE))
+      if (!SuppressBorder && !(Style & WS_MINIMIZE))
       {
          /* Line under caption */
          PreviousPen = NtGdiSelectPen(hDC, NtGdiGetStockObject(DC_PEN));
@@ -1137,7 +1226,7 @@ VOID UserDrawCaptionBar(
           }
       }
 
-      if (ExStyle & WS_EX_CLIENTEDGE)
+      if (!SuppressBorder && (ExStyle & WS_EX_CLIENTEDGE))
       {
           DrawEdge(hDC, &CurrentRect, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
       }
@@ -1163,6 +1252,7 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
    PWND Parent;
    RECT WindowRect, CurrentRect, TempRect;
    BOOL Active = FALSE;
+   BOOL SuppressBorder;
 
    if (!IntIsWindowVisible(pWnd) ||
        (pWnd->state & WNDS_NONCPAINT && !(pWnd->state & WNDS_FORCEMENUDRAW)) ||
@@ -1177,6 +1267,14 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
 
    Parent = IntGetParent(pWnd);
    ExStyle = pWnd->ExStyle;
+    if ((AtomDwmNcRenderingPolicy != 0 &&
+     (ULONG_PTR)UserGetProp(pWnd, AtomDwmNcRenderingPolicy, FALSE) ==
+         DWM_NC_RENDERING_DISABLED) ||
+    (AtomDwmForcedBasicTheme != 0 &&
+     UserGetProp(pWnd, AtomDwmForcedBasicTheme, FALSE) != NULL))
+        return 0;
+
+    SuppressBorder = NcSuppressClassicBorders(pWnd);
 
    if (Flags == -1) // NC paint mode.
    {
@@ -1229,28 +1327,31 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
    }
 
    /* Draw outer edge */
-   if (UserHasWindowEdge(pWnd->style, pWnd->ExStyle))
+   if (!SuppressBorder)
    {
-      DrawEdge(hDC, &CurrentRect, EDGE_RAISED, BF_RECT | BF_ADJUST);
-   }
-   else if (pWnd->ExStyle & WS_EX_STATICEDGE)
-   {
+      if (UserHasWindowEdge(pWnd->style, pWnd->ExStyle))
+      {
+         DrawEdge(hDC, &CurrentRect, EDGE_RAISED, BF_RECT | BF_ADJUST);
+      }
+      else if (pWnd->ExStyle & WS_EX_STATICEDGE)
+      {
 #if 0
-      DrawEdge(hDC, &CurrentRect, BDR_SUNKENINNER, BF_RECT | BF_ADJUST | BF_FLAT);
+         DrawEdge(hDC, &CurrentRect, BDR_SUNKENINNER, BF_RECT | BF_ADJUST | BF_FLAT);
 #else
-      NtGdiSelectBrush(hDC, IntGetSysColorBrush(COLOR_BTNSHADOW));
-      NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.top, CurrentRect.right - CurrentRect.left, 1, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.top, 1, CurrentRect.bottom - CurrentRect.top, PATCOPY);
+         NtGdiSelectBrush(hDC, IntGetSysColorBrush(COLOR_BTNSHADOW));
+         NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.top, CurrentRect.right - CurrentRect.left, 1, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.top, 1, CurrentRect.bottom - CurrentRect.top, PATCOPY);
 
-      NtGdiSelectBrush(hDC, IntGetSysColorBrush(COLOR_BTNHIGHLIGHT));
-      NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.bottom - 1, CurrentRect.right - CurrentRect.left, 1, PATCOPY);
-      NtGdiPatBlt(hDC, CurrentRect.right - 1, CurrentRect.top, 1, CurrentRect.bottom - CurrentRect.top, PATCOPY);
+         NtGdiSelectBrush(hDC, IntGetSysColorBrush(COLOR_BTNHIGHLIGHT));
+         NtGdiPatBlt(hDC, CurrentRect.left, CurrentRect.bottom - 1, CurrentRect.right - CurrentRect.left, 1, PATCOPY);
+         NtGdiPatBlt(hDC, CurrentRect.right - 1, CurrentRect.top, 1, CurrentRect.bottom - CurrentRect.top, PATCOPY);
 
-      RECTL_vInflateRect(&CurrentRect, -1, -1);
+         RECTL_vInflateRect(&CurrentRect, -1, -1);
 #endif
+      }
    }
 
-   if (Flags & DC_FRAME) NC_DrawFrame(hDC, &CurrentRect, Active ? Active : (Flags & DC_ACTIVE), Style, ExStyle);
+   if (Flags & DC_FRAME) NC_DrawFrame(pWnd, hDC, &CurrentRect, Active ? Active : (Flags & DC_ACTIVE), Style, ExStyle);
 
    /* Draw caption */
    if ((Style & WS_CAPTION) == WS_CAPTION)
@@ -1308,7 +1409,7 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
             UserDrawCaptionButton(pWnd, &TempRect, Style, ExStyle, hDC, FALSE, DFCS_CAPTIONMAX);
          }
       }
-      if (!(Style & WS_MINIMIZE))
+      if (!SuppressBorder && !(Style & WS_MINIMIZE))
       {
         /* Line under caption */
          PreviousPen = NtGdiSelectPen(hDC, NtGdiGetStockObject(DC_PEN));
@@ -1343,7 +1444,7 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
          }
      }
 
-     if (ExStyle & WS_EX_CLIENTEDGE)
+     if (!SuppressBorder && (ExStyle & WS_EX_CLIENTEDGE))
      {
          DrawEdge(hDC, &CurrentRect, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
      }
@@ -1352,31 +1453,42 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
      if ((Style & WS_VSCROLL) && (Style & WS_HSCROLL) &&
          IntIsScrollBarVisible(pWnd, OBJID_VSCROLL) && IntIsScrollBarVisible(pWnd, OBJID_HSCROLL))
      {
-        RECT ParentClientRect;
+         RECT ParentClientRect;
+         BOOL HasSizeGrip;
 
-        TempRect = CurrentRect;
+         TempRect.top = pWnd->rcClient.bottom - pWnd->rcWindow.top;
+         TempRect.bottom = TempRect.top + UserGetSystemMetrics(SM_CYHSCROLL);
+         if (ExStyle & WS_EX_LEFTSCROLLBAR)
+         {
+            TempRect.right = pWnd->rcClient.left - pWnd->rcWindow.left;
+            TempRect.left = TempRect.right - UserGetSystemMetrics(SM_CXVSCROLL);
+         }
+         else
+         {
+            TempRect.left = pWnd->rcClient.right - pWnd->rcWindow.left;
+            TempRect.right = TempRect.left + UserGetSystemMetrics(SM_CXVSCROLL);
+         }
 
-        if (ExStyle & WS_EX_LEFTSCROLLBAR)
-           TempRect.right = TempRect.left + UserGetSystemMetrics(SM_CXVSCROLL);
-        else
-           TempRect.left = TempRect.right - UserGetSystemMetrics(SM_CXVSCROLL);
+         HasSizeGrip = FALSE;
+         if (Parent)
+         {
+            IntGetClientRect(Parent, &ParentClientRect);
+            if (HASSIZEGRIP(Style, ExStyle, Parent->style, WindowRect, ParentClientRect))
+               HasSizeGrip = TRUE;
+         }
 
-        TempRect.top = TempRect.bottom - UserGetSystemMetrics(SM_CYHSCROLL);
+         IntDrawScrollBar(pWnd, hDC, SB_VERT);
+         IntDrawScrollBar(pWnd, hDC, SB_HORZ);
 
-        FillRect(hDC, &TempRect, IntGetSysColorBrush(COLOR_BTNFACE));
-
-        if (Parent)
-        {
-           IntGetClientRect(Parent, &ParentClientRect);
-
-           if (HASSIZEGRIP(Style, ExStyle, Parent->style, WindowRect, ParentClientRect))
-           {
-              DrawFrameControl(hDC, &TempRect, DFC_SCROLL, DFCS_SCROLLSIZEGRIP);
-           }
-        }
-
-        IntDrawScrollBar(pWnd, hDC, SB_VERT);
-        IntDrawScrollBar(pWnd, hDC, SB_HORZ);
+         TRACE("GRIPDIAG classic hwnd=%p rect=%ld,%ld,%ldx%ld client=%ld,%ld,%ld,%ld hasGrip=%d style=%08lx ex=%08lx\n",
+                 UserHMGetHandle(pWnd), TempRect.left, TempRect.top,
+                 TempRect.right - TempRect.left, TempRect.bottom - TempRect.top,
+                 pWnd->rcClient.left, pWnd->rcClient.top,
+                 pWnd->rcClient.right, pWnd->rcClient.bottom,
+                 HasSizeGrip, Style, ExStyle);
+         FillRect(hDC, &TempRect, IntGetSysColorBrush(COLOR_BTNFACE));
+         if (HasSizeGrip && TempRect.right > TempRect.left && TempRect.bottom > TempRect.top)
+            DrawFrameControl(hDC, &TempRect, DFC_SCROLL, DFCS_SCROLLSIZEGRIP);
      }
      else
      {
@@ -1689,14 +1801,6 @@ NC_HandleNCLButtonDown(PWND pWnd, WPARAM wParam, LPARAM lParam)
           LONG style = pWnd->style;
           if (style & WS_SYSMENU)
           {
-              if(!(style & WS_MINIMIZE) )
-              {
-                RECT rect;
-                HDC hDC = UserGetWindowDC(pWnd);
-                NC_GetInsideRect(pWnd, &rect);
-                UserDrawSysMenuButton(pWnd, hDC, &rect, TRUE);
-                UserReleaseDC( pWnd, hDC, FALSE );
-              }
 	      co_IntSendMessage(UserHMGetHandle(pWnd), WM_SYSCOMMAND, SC_MOUSEMENU + HTSYSMENU, lParam);
 	  }
 	  break;

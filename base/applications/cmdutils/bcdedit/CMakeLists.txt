@@ -7,5 +7,5 @@
 
 add_executable(bcdedit bcdedit.c ../bcdutil.c)
 set_module_type(bcdedit win32cui UNICODE)
-add_importlibs(bcdedit msvcrt advapi32 kernel32)
+add_importlibs(bcdedit msvcrt advapi32 kernel32 ole32)
 add_cd_file(TARGET bcdedit DESTINATION reactos/system32 FOR all)

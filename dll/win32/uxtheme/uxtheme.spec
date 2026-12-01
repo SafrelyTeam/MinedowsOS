@@ -65,6 +65,9 @@
 142 stdcall -noname EnableTextScalingForWindow(ptr)
 
 # Standard functions
+146 stdcall GetThemeAnimationProperty(ptr long long long ptr long ptr)
+147 stdcall GetThemeAnimationTransform(ptr long long long ptr long ptr)
+178 stdcall GetThemeTimingFunction(ptr long ptr long ptr)
 @ stdcall BeginBufferedAnimation(ptr ptr ptr long ptr ptr ptr ptr)
 @ stdcall BeginBufferedPaint(ptr ptr long ptr ptr)
 @ stdcall BufferedPaintClear(ptr ptr)
@@ -138,6 +141,9 @@
 @ stdcall SetWindowTheme(ptr wstr wstr)
 @ stdcall SetWindowThemeAttribute(ptr long ptr long)
 @ stdcall ThemeDwmDefWindowProc(ptr long ptr ptr ptr)
-@ stdcall ThemeDwmDrawCaptionButton(ptr ptr long long long long)
+@ stdcall ThemeDwmDrawCaptionButton(ptr ptr long long long long long long)
+@ stdcall ThemeDwmDrawFrameBackground(ptr ptr long long)
+@ stdcall ThemeDwmFrameColor(long ptr)
 @ stdcall ThemeDwmFrameChanged(ptr)
+@ stdcall ThemeDwmReloadFrameAtlas()
 @ stdcall ThemeInitApiHook(long ptr)

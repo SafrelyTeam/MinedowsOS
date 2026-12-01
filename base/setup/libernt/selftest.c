@@ -724,7 +724,7 @@ SelfTestBoot(
                                               &USetupData->SystemRootPath,
                                               &USetupData->SourceRootPath,
                                               &USetupData->DestinationArcPath,
-                                              0);
+                                              BOOT_OPTION_SKIP_STALE_FIRMWARE_ENTRIES);
     SelfTestCheck(Context, NT_SUCCESS(Status), L"A.boot", L"InstallBootManagerAndBootEntries 0x%08lx on %wZ",
                   Status, &USetupData->SystemRootPath);
     SelfTestCheck(Context, !SelfTestKeyExists(L"\\Registry\\Machine\\SetupBcd"), L"A.boot", L"BCD hive unloaded");

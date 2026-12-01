@@ -174,6 +174,17 @@ KdDebuggerInitialize0(
     if (KdpDebugMode.Value == 0)
         KdpDebugMode.Serial = TRUE;
 
+#ifdef KDBG
+#else
+    KdpDebugMode.Serial = FALSE;
+#endif
+
+    /* Default to COM1 when no explicit port was given. */
+    if (KdpDebugMode.Serial && SerialPortNumber == 0)
+        SerialPortNumber = 1;
+    if (SerialPortInfo.BaudRate == 0)
+        SerialPortInfo.BaudRate = 115200;
+
     /* Check if we got a baud rate */
     if (BaudRate)
     {

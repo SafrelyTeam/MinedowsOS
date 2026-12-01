@@ -37,6 +37,7 @@
 #define DWM_ROUTINE_SETGPUOUTPUT 0xfffe0019
 #define DWM_ROUTINE_FLUSH        0xfffe001b
 #define DWM_ROUTINE_PRESENTED    0xfffe001c
+#define DWM_ROUTINE_SETRENDERTYPE 0xfffe0022
 
 /*
  * Internal win32k control channel to the canonical display driver (DrvEscape).
@@ -234,6 +235,14 @@ typedef struct _DXGK_REDIRECTION_SURFACES_SYNC
 #define DWM_LWA_ALPHA    0x00000002u
 
 /* Compositor-owned attributes carried in the unused high LayerFlags bits. */
+#define DWM_WINDOW_CORNER_EXPLICIT 0x00800000u
+#define DWM_WINDOW_NO_MODERN_BORDER 0x00400000u
+#define DWM_WINDOW_NO_BORDER_COLOR 0x00100000u
+#define DWM_WINDOW_THEMED_FRAME 0x00200000u
+#define DWM_WINDOW_LEGACY_RENDERING 0x00080000u
+#define DWM_WINDOW_FORCE_BORDERS 0x00040000u
+#define DWM_WINDOW_HSCROLL 0x00010000u
+#define DWM_WINDOW_VSCROLL 0x00020000u
 #define DWM_WINDOW_FRAME_ALPHA 0x01000000u
 #define DWM_WINDOW_DX_SCANOUT  0x02000000u /* see DWM_DX_PUBLISH_SCANOUT */
 #define DWM_WINDOW_DX_RETAINED 0x04000000u /* see DWM_DX_PUBLISH_RETAINED */
@@ -255,6 +264,10 @@ typedef struct _DXGK_REDIRECTION_SURFACES_SYNC
 #define DWM_PROP_BACKDROP_NC_EXTEND_RIGHT L"ReactOS.Dwm.BackdropNcExtendRight"
 #define DWM_PROP_BACKDROP_NC_EXTEND_BOTTOM L"ReactOS.Dwm.BackdropNcExtendBottom"
 #define DWM_PROP_FRAME_ALPHA          L"ReactOS.Dwm.FrameAlpha"
+#define DWM_PROP_BORDER_COLOR         L"ReactOS.Dwm.BorderColor"
+#define DWM_BORDER_COLOR_NONE         0xFFFFFFFEu
+#define DWM_PROP_NC_RENDERING_POLICY  L"ReactOS.Dwm.NcRenderingPolicy"
+#define DWM_NC_RENDERING_DISABLED     1u
 #define DWM_PROP_CAPTION_CLOSE        L"ReactOS.Dwm.CaptionClose"
 #define DWM_PROP_CAPTION_MAXIMIZE     L"ReactOS.Dwm.CaptionMaximize"
 #define DWM_PROP_CAPTION_MINIMIZE     L"ReactOS.Dwm.CaptionMinimize"
@@ -267,9 +280,37 @@ typedef struct _DXGK_REDIRECTION_SURFACES_SYNC
 #define DWM_PROP_CORNER_RADIUS        L"ReactOS.Dwm.CornerRadius"
 #define DWM_PROP_WINDOW_CORNER_PREFERENCE L"ReactOS.Dwm.WindowCornerPreference"
 #define DWM_PROP_THEMED_FRAME         L"ReactOS.Dwm.ThemedFrame"
+#define DWM_PROP_LEGACY_RENDERING     L"ReactOS.Dwm.LegacyRendering"
+#define DWM_PROP_FORCED_BASIC_THEME   L"ReactOS.Dwm.ForcedBasicTheme"
+#define DWM_PROP_FORCED_LEGACY_RENDERING L"ReactOS.Dwm.ForcedLegacyRendering"
+#define DWM_PROP_TRANSITIONS_DISABLED L"ReactOS.Dwm.TransitionsDisabled"
 #define DWM_PROP_TRANSITION           L"ReactOS.Dwm.Transition"
 #define DWM_PROP_TRANSITION_FROM_LT   L"ReactOS.Dwm.TransitionFromLT"
 #define DWM_PROP_TRANSITION_FROM_RB   L"ReactOS.Dwm.TransitionFromRB"
+#define DWM_PROP_THEME_ANIM_MIN       L"ReactOS.Dwm.ThemeAnim.Min"
+#define DWM_PROP_THEME_ANIM_RESTORE   L"ReactOS.Dwm.ThemeAnim.Restore"
+#define DWM_PROP_THEME_ANIM_MOVE      L"ReactOS.Dwm.ThemeAnim.Move"
+#define DWM_PROP_THEME_ANIM_RESTORE_MAX L"ReactOS.Dwm.ThemeAnim.RestoreMax"
+#define DWM_PROP_THEME_ANIM_OPEN      L"ReactOS.Dwm.ThemeAnim.Open"
+#define DWM_PROP_THEME_ANIM_CLOSE     L"ReactOS.Dwm.ThemeAnim.Close"
+#define DWM_PROP_THEME_ANIM_CURVE     L"ReactOS.Dwm.ThemeAnim.Curve"
+#define DWM_PROP_CLOSING              L"ReactOS.Dwm.Closing"
+#define DWM_PROP_CLOSE_INFO0          L"ReactOS.Dwm.CloseInfo0"
+#define DWM_PROP_CLOSE_INFO1          L"ReactOS.Dwm.CloseInfo1"
+#define DWM_PROP_CLOSE_INFO2          L"ReactOS.Dwm.CloseInfo2"
+#define DWM_PROP_CLOSE_INFO3          L"ReactOS.Dwm.CloseInfo3"
+
+#define DWM_THEME_ANIM_FADE_NONE 0u
+#define DWM_THEME_ANIM_FADE_OUT  1u
+#define DWM_THEME_ANIM_FADE_IN   2u
+#define DWM_THEME_ANIM_PACK(Duration, FadeMode, FadeDelay, FadeDuration) \
+    ((((ULONG)(Duration) & 0xFFu)) | \
+     ((((ULONG)(FadeMode) & 0xFFu) << 8)) | \
+     ((((ULONG)(FadeDelay) & 0xFFu) << 16)) | \
+     ((((ULONG)(FadeDuration) & 0xFFu) << 24)))
+#define DWM_THEME_ANIM_CURVE_PACK(x0, y0, x1, y1) \
+    (((ULONG)(x0) & 0xFFu) | (((ULONG)(y0) & 0xFFu) << 8) | \
+     (((ULONG)(x1) & 0xFFu) << 16) | (((ULONG)(y1) & 0xFFu) << 24))
 #define DWM_TRANSITION_UNIT_MS        5u
 #define DWM_TRANSITION_PACK(Seq, FromAlpha, ToAlpha, Ms) \
     ((((ULONG)(Seq) & 0xFFu) << 24) | \
@@ -317,6 +358,9 @@ typedef struct _DXGK_REDIRECTION_SURFACES_SYNC
 #define DWM_ANIM_MINIMIZE 1u
 #define DWM_ANIM_RESTORE  2u
 #define DWM_ANIM_MOVE     3u
+#define DWM_ANIM_RESTORE_MAX 4u
+#define DWM_ANIM_OPEN     5u
+#define DWM_ANIM_CLOSE    6u
 
 /* DwmEnableBlurBehindWindow state carried to the user-mode compositor. */
 #define DWM_BLUR_ENABLE                  0x00000001u
@@ -375,6 +419,8 @@ typedef struct _DWM_WIN
     LONG  ClientWidth;
     LONG  ClientHeight;
     ULONG AnimFlags;
+    ULONG Closing;
+    ULONG CloseNoticeState;
     LONG  AnimX, AnimY;
     LONG  AnimCx, AnimCy;
     ULONG CornerRadius;
@@ -391,6 +437,8 @@ typedef struct _DWM_WIN
     ULONG CaptionState;
     ULONG DxDrawWidth;
     ULONG DxDrawHeight;
+    ULONG ScrollbarWidth;
+    ULONG ScrollbarHeight;
 } DWM_WIN, *PDWM_WIN;
 
 typedef struct _DWM_FRAME_HEADER
@@ -410,6 +458,8 @@ typedef struct _DWM_FRAME_HEADER
     LONG  ContentL, ContentT; /* out: union of changed published     */
     LONG  ContentR, ContentB; /*      client pixels; no frame, shadow */
                               /*      or placement changed with them */
+    ULONG CloseSurfaceId;     /* out: closing window surface id      */
+    ULONG CloseGeneration;    /* out: closing window generation       */
 } DWM_FRAME_HEADER, *PDWM_FRAME_HEADER;
 
 /* DwmEnableBlurBehindWindow exchange. The HRGN is consumed synchronously in

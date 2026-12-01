@@ -221,7 +221,8 @@ BmStartEntry(
     BM_STARTUP Startup;
 
     RtlZeroMemory(&Startup, sizeof(Startup));
-    if (AskStartup && !BmEntries[Index].FirmwareDevice && !BmChooseStartupSettings(TRUE, &Startup))
+    if (AskStartup && !BmEntries[Index].FirmwareDevice &&
+        !BmChooseStartupSettings(TRUE, &BmEntries[Index], &Startup))
         return;
 
     FbGuiVtbl.UnInitialize();
@@ -431,7 +432,7 @@ BmRunTextMenu(
                 return;
 
             case BmUiActionAdvanced:
-                if (!BmChooseStartupSettings(FALSE, &Startup))
+                if (!BmChooseStartupSettings(FALSE, &BmEntries[BmSelected], &Startup))
                 {
                     Timeout = -1;
                     BmUiShutdown();

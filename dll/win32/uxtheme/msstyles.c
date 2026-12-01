@@ -25,9 +25,6 @@
 #include "winbase.h"
 #include "wingdi.h"
 #include "winuser.h"
-#ifdef __REACTOS__
-#include <reactos/user32_vista.h>
-#endif
 #include "winnls.h"
 #include "vfwmsgs.h"
 #include "uxtheme.h"
@@ -49,7 +46,12 @@ static BOOL MSSTYLES_GetNextToken(LPCWSTR lpStringStart, LPCWSTR lpStringEnd, LP
 static void MSSTYLES_ParseThemeIni(PTHEME_FILE tf, BOOL setMetrics);
 static HRESULT MSSTYLES_GetFont (LPCWSTR lpStringStart, LPCWSTR lpStringEnd, LPCWSTR *lpValEnd, LOGFONTW* logfont);
 
-#define MSSTYLES_VERSION 0x0003
+#define MSSTYLES_VERSION_3 0x0003
+#define MSSTYLES_VERSION_4 0x0004
+
+#define TMT_COLORLIST 240
+#define TMT_HIGHCONTRASTCOLORTYPE 241
+#define TMT_BITMAPIMAGETYPE 242
 
 #define THEME_CLASS_SIGNATURE 0x12bc6d83
 
@@ -102,6 +104,8 @@ HRESULT MSSTYLES_OpenThemeFile(LPCWSTR lpThemeFile, LPCWSTR pszColorName, LPCWST
     HRSRC hrsc;
     HRESULT hr = S_OK;
 
+    static WCHAR defaultColors[] = L"Normal Color\0";
+    static WCHAR defaultSizes[] = L"Normal Size\0";
     WORD version;
     DWORD versize;
     LPWSTR pszColors;
@@ -131,7 +135,7 @@ HRESULT MSSTYLES_OpenThemeFile(LPCWSTR lpThemeFile, LPCWSTR pszColorName, LPCWST
         goto invalid_theme;
     }
     version = *(WORD*)LoadResource(hTheme, hrsc);
-    if(version != MSSTYLES_VERSION)
+    if(version != MSSTYLES_VERSION_3 && version != MSSTYLES_VERSION_4)
     {
         TRACE("Version of theme file is unsupported: 0x%04x\n", version);
         hr = HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);
@@ -140,17 +144,25 @@ HRESULT MSSTYLES_OpenThemeFile(LPCWSTR lpThemeFile, LPCWSTR pszColorName, LPCWST
 
     if(!(hrsc = FindResourceW(hTheme, MAKEINTRESOURCEW(1), L"COLORNAMES"))) {
         TRACE("Color names resource not found\n");
-        hr = HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);
-        goto invalid_theme;
+        if (version == MSSTYLES_VERSION_3) {
+            hr = HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);
+            goto invalid_theme;
+        }
+        pszColors = defaultColors;
     }
-    pszColors = LoadResource(hTheme, hrsc);
+    else
+        pszColors = LoadResource(hTheme, hrsc);
 
     if(!(hrsc = FindResourceW(hTheme, MAKEINTRESOURCEW(1), L"SIZENAMES"))) {
         TRACE("Size names resource not found\n");
-        hr = HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);
-        goto invalid_theme;
+        if (version == MSSTYLES_VERSION_3) {
+            hr = HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);
+            goto invalid_theme;
+        }
+        pszSizes = defaultSizes;
     }
-    pszSizes = LoadResource(hTheme, hrsc);
+    else
+        pszSizes = LoadResource(hTheme, hrsc);
 
     /* Validate requested color against what's available from the theme */
     if(pszColorName) {
@@ -189,6 +201,7 @@ HRESULT MSSTYLES_OpenThemeFile(LPCWSTR lpThemeFile, LPCWSTR pszColorName, LPCWST
 
     *tf = calloc(1, sizeof(THEME_FILE));
     (*tf)->hTheme = hTheme;
+    (*tf)->wVersion = version;
     
     GetFullPathNameW(lpThemeFile, MAX_PATH, (*tf)->szThemeFile, NULL);
     
@@ -197,6 +210,7 @@ HRESULT MSSTYLES_OpenThemeFile(LPCWSTR lpThemeFile, LPCWSTR pszColorName, LPCWST
     (*tf)->pszSelectedColor = pszSelectedColor;
     (*tf)->pszSelectedSize = pszSelectedSize;
     (*tf)->refcount = 1;
+    MSSTYLES_LoadAmap(*tf);
     return S_OK;
 
 invalid_theme:
@@ -246,9 +260,174 @@ void MSSTYLES_CloseThemeFile(PTHEME_FILE tf)
                 DeleteObject (img->image);
                 free(img);
             }
+            if (tf->variantClasses) {
+                for (DWORD i = 0; i < tf->variantClassCount; i++)
+                    free(tf->variantClasses[i]);
+                free(tf->variantClasses);
+            }
+            if (tf->amap)
+            {
+                PAMAP_ANIMATION animation;
+                PAMAP_TIMINGFUNCTION function;
+                for (animation = tf->amap->animations; animation; )
+                {
+                    PAMAP_ANIMATION next = animation->next;
+                    free(animation);
+                    animation = next;
+                }
+                for (function = tf->amap->timingFunctions; function; )
+                {
+                    PAMAP_TIMINGFUNCTION next = function->next;
+                    free(function);
+                    function = next;
+                }
+                free(tf->amap);
+            }
             free(tf);
         }
     }
+}
+
+#define MSSTYLES_AMAP_NAMEID_TIMINGFUNCTION 20100
+#define MSSTYLES_AMAP_NAMEID_ANIMATION 20000
+
+DWORD MSSTYLES_AmapReadU32(const BYTE *p)
+{
+    return (DWORD)p[0] | ((DWORD)p[1] << 8) | ((DWORD)p[2] << 16) | ((DWORD)p[3] << 24);
+}
+
+static float MSSTYLES_AmapReadFloat(const BYTE *p)
+{
+    DWORD value = MSSTYLES_AmapReadU32(p);
+    float result;
+    memcpy(&result, &value, sizeof(result));
+    return result;
+}
+
+void MSSTYLES_LoadAmap(PTHEME_FILE tf)
+{
+    HRSRC hrsc;
+    DWORD size;
+    const BYTE *data, *p, *end;
+
+    if (!tf || !tf->hTheme || tf->amap)
+        return;
+
+    hrsc = FindResourceW(tf->hTheme, MAKEINTRESOURCEW(1), L"AMAP");
+    if (!hrsc)
+        hrsc = FindResourceW(tf->hTheme, L"AMAP", L"AMAP");
+    if (!hrsc)
+        return;
+
+    size = SizeofResource(tf->hTheme, hrsc);
+    data = LoadResource(tf->hTheme, hrsc);
+    if (!data || size < 32)
+        return;
+
+    tf->amap = calloc(1, sizeof(THEME_AMAP));
+    if (!tf->amap)
+        return;
+
+    p = data;
+    end = data + size;
+    while ((DWORD)(end - p) >= 32)
+    {
+        const BYTE *record = p;
+        DWORD nameId = MSSTYLES_AmapReadU32(p);
+        DWORD typeId = MSSTYLES_AmapReadU32(p + 4);
+        DWORD partId = MSSTYLES_AmapReadU32(p + 12);
+        DWORD stateId = MSSTYLES_AmapReadU32(p + 16);
+        DWORD cb = MSSTYLES_AmapReadU32(p + 28);
+
+        p += 32;
+        if (cb > (DWORD)(end - p))
+            break;
+
+        if (nameId == MSSTYLES_AMAP_NAMEID_TIMINGFUNCTION && cb >= 20)
+        {
+            PAMAP_TIMINGFUNCTION function = calloc(1, sizeof(*function));
+            if (!function)
+                break;
+            function->iId = partId;
+            function->cubic.header.eTimingFunctionType = MSSTYLES_AmapReadU32(p);
+            function->cubic.rX0 = MSSTYLES_AmapReadFloat(p + 4);
+            function->cubic.rY0 = MSSTYLES_AmapReadFloat(p + 8);
+            function->cubic.rX1 = MSSTYLES_AmapReadFloat(p + 12);
+            function->cubic.rY1 = MSSTYLES_AmapReadFloat(p + 16);
+            function->next = tf->amap->timingFunctions;
+            tf->amap->timingFunctions = function;
+            p = record + 32 + cb + 4;
+        }
+        else if (nameId == MSSTYLES_AMAP_NAMEID_ANIMATION && cb >= 56)
+        {
+            DWORD propsIndex = MSSTYLES_AmapReadU32(p + 4);
+            DWORD transformsIndex = MSSTYLES_AmapReadU32(p + 8);
+            const BYTE *props;
+            PAMAP_ANIMATION animation;
+
+            if (propsIndex > cb || cb - propsIndex < 36 ||
+                transformsIndex > cb ||
+                (cb - transformsIndex != 0 && cb - transformsIndex < 20))
+            {
+                p = record + 32 + cb;
+                continue;
+            }
+            props = p + propsIndex;
+            animation = calloc(1, sizeof(*animation));
+            if (!animation)
+                break;
+            animation->iStoryboardId = partId;
+            animation->iTargetId = stateId;
+            animation->dwFlags = MSSTYLES_AmapReadU32(props);
+            animation->dwTransformCount = MSSTYLES_AmapReadU32(props + 4);
+            animation->dwStaggerDelay = MSSTYLES_AmapReadU32(props + 8);
+            animation->dwStaggerDelayCap = MSSTYLES_AmapReadU32(props + 12);
+            animation->rStaggerDelayFactor = MSSTYLES_AmapReadFloat(props + 16);
+            animation->zOrder = (LONG)MSSTYLES_AmapReadU32(props + 20);
+            animation->backgroundPartId = (LONG)MSSTYLES_AmapReadU32(props + 24);
+            animation->tuningLevel = (LONG)MSSTYLES_AmapReadU32(props + 28);
+            animation->rPerspective = MSSTYLES_AmapReadFloat(props + 32);
+            animation->transforms = p + transformsIndex;
+            animation->cbTransforms = cb - transformsIndex;
+            animation->next = tf->amap->animations;
+            tf->amap->animations = animation;
+            p = record + 32 + cb;
+        }
+        else
+        {
+            p = record + 32 + cb;
+        }
+
+        TRACE("AMAP record type %lu at %u\n", typeId, (unsigned)(record - data));
+    }
+}
+
+PAMAP_ANIMATION MSSTYLES_FindAnimation(PTHEME_FILE tf, int iStoryboardId, int iTargetId)
+{
+    PAMAP_ANIMATION animation;
+
+    if (!tf || !tf->amap)
+        return NULL;
+    for (animation = tf->amap->animations; animation; animation = animation->next)
+    {
+        if (animation->iStoryboardId == iStoryboardId && animation->iTargetId == iTargetId)
+            return animation;
+    }
+    return NULL;
+}
+
+PAMAP_TIMINGFUNCTION MSSTYLES_FindTimingFunction(PTHEME_FILE tf, int iId)
+{
+    PAMAP_TIMINGFUNCTION function;
+
+    if (!tf || !tf->amap)
+        return NULL;
+    for (function = tf->amap->timingFunctions; function; function = function->next)
+    {
+        if (function->iId == iId)
+            return function;
+    }
+    return NULL;
 }
 
 static void MSSTYLES_ApplyStoredMetrics(PTHEME_FILE tf);
@@ -267,7 +446,7 @@ HRESULT MSSTYLES_SetActiveTheme(PTHEME_FILE tf, BOOL setMetrics)
     {
         InterlockedIncrement(&tf->refcount);
         if (!tf->classes)
-            MSSTYLES_ParseThemeIni(tf, setMetrics);
+            MSSTYLES_ParseTheme(tf, setMetrics);
         else if (setMetrics)
             MSSTYLES_ApplyStoredMetrics(tf);
     }
@@ -285,7 +464,7 @@ HRESULT MSSTYLES_SetActiveTheme(PTHEME_FILE tf, BOOL setMetrics)
     {
         InterlockedIncrement(&tfActiveTheme->refcount);
 	if(!tfActiveTheme->classes)
-	    MSSTYLES_ParseThemeIni(tfActiveTheme, setMetrics);
+	    MSSTYLES_ParseTheme(tfActiveTheme, setMetrics);
 	else if (setMetrics)
 	    MSSTYLES_ApplyStoredMetrics(tfActiveTheme);
     }
@@ -662,6 +841,87 @@ static inline PTHEME_PROPERTY MSSTYLES_FFindMetric(PTHEME_FILE tf, int iProperty
     return MSSTYLES_LFindProperty(tf->metrics, iPropertyPrimitive, iPropertyId);
 }
 
+static BYTE
+MSSTYLES_EdgeShade(BYTE value, INT delta, BOOL lighten)
+{
+    INT result;
+
+    if (lighten)
+    {
+        result = value + delta;
+        if (result > 255)
+            result = value - delta;
+    }
+    else
+    {
+        result = value - delta;
+        if (result < 0)
+            result = value + delta;
+    }
+
+    if (result < 0)
+        return 0;
+    if (result > 255)
+        return 255;
+    return (BYTE)result;
+}
+
+static VOID
+MSSTYLES_EnsureVisibleEdgeColors(VOID)
+{
+    COLORREF face = GetSysColor(COLOR_BTNFACE);
+    BYTE r = GetRValue(face);
+    BYTE g = GetGValue(face);
+    BYTE b = GetBValue(face);
+    INT elements[5];
+    COLORREF colors[5];
+    UINT count = 0;
+
+    if (GetSysColor(COLOR_BTNSHADOW) == face)
+    {
+        elements[count] = COLOR_BTNSHADOW;
+        colors[count++] = RGB(MSSTYLES_EdgeShade(r, 0x10, FALSE),
+                              MSSTYLES_EdgeShade(g, 0x10, FALSE),
+                              MSSTYLES_EdgeShade(b, 0x10, FALSE));
+    }
+
+    if (GetSysColor(COLOR_3DDKSHADOW) == face)
+    {
+        elements[count] = COLOR_3DDKSHADOW;
+        colors[count++] = RGB(MSSTYLES_EdgeShade(r, 0x18, FALSE),
+                              MSSTYLES_EdgeShade(g, 0x18, FALSE),
+                              MSSTYLES_EdgeShade(b, 0x18, FALSE));
+    }
+
+    if (GetSysColor(COLOR_3DLIGHT) == face)
+    {
+        elements[count] = COLOR_3DLIGHT;
+        colors[count++] = RGB(MSSTYLES_EdgeShade(r, 0x18, TRUE),
+                              MSSTYLES_EdgeShade(g, 0x18, TRUE),
+                              MSSTYLES_EdgeShade(b, 0x18, TRUE));
+    }
+
+    if (GetSysColor(COLOR_BTNHIGHLIGHT) == face)
+    {
+        elements[count] = COLOR_BTNHIGHLIGHT;
+        colors[count++] = RGB(MSSTYLES_EdgeShade(r, 0x40, TRUE),
+                              MSSTYLES_EdgeShade(g, 0x40, TRUE),
+                              MSSTYLES_EdgeShade(b, 0x40, TRUE));
+    }
+
+    if (GetSysColor(COLOR_WINDOWFRAME) == face ||
+        GetSysColor(COLOR_WINDOWFRAME) == GetSysColor(COLOR_WINDOW))
+    {
+        elements[count] = COLOR_WINDOWFRAME;
+        colors[count++] = RGB(MSSTYLES_EdgeShade(r, 0x18, TRUE),
+                              MSSTYLES_EdgeShade(g, 0x18, TRUE),
+                              MSSTYLES_EdgeShade(b, 0x18, TRUE));
+    }
+
+    if (count > 0)
+        SetSysColors(count, elements, colors);
+}
+
 /***********************************************************************
  *      MSSTYLES_ApplyStoredMetrics
  *
@@ -690,6 +950,7 @@ static void MSSTYLES_ApplyStoredMetrics(PTHEME_FILE tf)
         MSSTYLES_FFindMetric(tf, TMT_COLOR, TMT_WINDOWTEXT) ? "present" : "MISSING");
     if (count > 0)
         SetSysColors(count, elements, colors);
+    MSSTYLES_EnsureVisibleEdgeColors();
 
     tp = MSSTYLES_FFindMetric(tf, TMT_BOOL, TMT_FLATMENUS);
     if (tp)
@@ -762,6 +1023,8 @@ static PTHEME_PROPERTY MSSTYLES_AddProperty(PTHEME_PARTSTATE ps, int iPropertyPr
     cur = malloc(sizeof(*cur));
     cur->iPrimitiveType = iPropertyPrimitive;
     cur->iPropertyId = iPropertyId;
+    cur->dwFlags = 0;
+    cur->uValueId = 0;
     cur->lpValue = lpValue;
     cur->dwValueLen = dwValueLen;
 
@@ -803,6 +1066,8 @@ static PTHEME_PROPERTY MSSTYLES_AddMetric(PTHEME_FILE tf, int iPropertyPrimitive
     cur = malloc(sizeof(*cur));
     cur->iPrimitiveType = iPropertyPrimitive;
     cur->iPropertyId = iPropertyId;
+    cur->dwFlags = 0;
+    cur->uValueId = 0;
     cur->lpValue = lpValue;
     cur->dwValueLen = dwValueLen;
 
@@ -811,6 +1076,336 @@ static PTHEME_PROPERTY MSSTYLES_AddMetric(PTHEME_FILE tf, int iPropertyPrimitive
     cur->next = tf->metrics;
     tf->metrics = cur;
     return cur;
+}
+
+typedef struct _MSSTYLES_VARIANT_HEADER {
+    INT nameID;
+    INT typeID;
+    INT classID;
+    INT partID;
+    INT stateID;
+    INT shortFlag;
+    INT reserved;
+    INT sizeInBytes;
+} MSSTYLES_VARIANT_HEADER, *PMSSTYLES_VARIANT_HEADER;
+
+static INT MSSTYLES_ReadVariantInt(const BYTE *data)
+{
+    return (INT)(data[0] | (data[1] << 8) | (data[2] << 16) | ((DWORD)data[3] << 24));
+}
+
+static BOOL MSSTYLES_SetBinaryValue(PTHEME_PROPERTY prop, const BYTE *data, DWORD bytes)
+{
+    DWORD units = (bytes + sizeof(WCHAR) - 1) / sizeof(WCHAR);
+
+    if (!units)
+        units = 1;
+    prop->lpValue = (LPCWSTR)calloc(units, sizeof(WCHAR));
+    if (!prop->lpValue)
+        return FALSE;
+    if (bytes)
+        memcpy((void *)prop->lpValue, data, bytes);
+    prop->dwValueLen = units;
+    prop->dwFlags |= TP_BINARY;
+    return TRUE;
+}
+
+static BOOL MSSTYLES_IsVariantResourceType(INT typeID)
+{
+    return typeID == TMT_FILENAME || typeID == TMT_FILENAME_LITE ||
+           typeID == TMT_DISKSTREAM || typeID == TMT_STREAM ||
+           typeID == TMT_FONT;
+}
+
+static BOOL MSSTYLES_IsValidVariantHeader(const MSSTYLES_VARIANT_HEADER *header)
+{
+    if (header->partID < 0 || header->partID > 199 ||
+        header->stateID < 0 || header->stateID > 199 ||
+        header->classID < 0 || header->classID > 500 ||
+        header->typeID < TMT_ENUM || header->typeID >= TMT_COLORSCHEMES ||
+        header->sizeInBytes < 0)
+        return FALSE;
+
+    if (header->nameID == TMT_COLOR && header->typeID == TMT_COLOR)
+        return TRUE;
+    if (header->nameID == TMT_FILENAME && header->typeID == TMT_FILENAME)
+        return TRUE;
+    if (header->nameID == TMT_FILENAME_LITE && header->typeID == TMT_FILENAME_LITE)
+        return TRUE;
+    if (header->nameID == TMT_FONT && header->typeID == TMT_FONT)
+        return TRUE;
+    if (header->nameID == TMT_DISKSTREAM && header->typeID == TMT_DISKSTREAM)
+        return TRUE;
+    if (header->nameID == TMT_STREAM && header->typeID == TMT_STREAM)
+        return TRUE;
+
+    return header->nameID >= TMT_COLORSCHEMES && header->nameID <= 25000;
+}
+
+static DWORD MSSTYLES_VariantPayloadBytes(const MSSTYLES_VARIANT_HEADER *header,
+                                          const BYTE *payload)
+{
+    DWORD bytes;
+
+    if (MSSTYLES_IsVariantResourceType(header->typeID))
+        return 0;
+
+    switch (header->typeID)
+    {
+        case TMT_STRING:
+            return (DWORD)header->sizeInBytes;
+        case TMT_INTLIST:
+            if (!header->sizeInBytes)
+                return 0;
+            bytes = (DWORD)MSSTYLES_ReadVariantInt(payload);
+            if (bytes > (DWORD)(MAX_INTLIST_COUNT))
+                bytes = MAX_INTLIST_COUNT;
+            return 4 + bytes * sizeof(INT);
+        case TMT_COLORLIST:
+            return (DWORD)header->sizeInBytes;
+        case TMT_INT:
+        case TMT_SIZE:
+        case TMT_ENUM:
+        case TMT_BOOL:
+        case TMT_COLOR:
+        case TMT_HIGHCONTRASTCOLORTYPE:
+        case TMT_POSITION:
+        case TMT_RECT:
+        case TMT_MARGINS:
+            return header->shortFlag == 0 ? (DWORD)header->sizeInBytes : 0;
+        default:
+            return header->shortFlag == 0 ? (DWORD)header->sizeInBytes : 0;
+    }
+}
+
+static void MSSTYLES_LoadVariantClasses(PTHEME_FILE tf, const BYTE *data, DWORD size)
+{
+    DWORD start = 0;
+    DWORD count = 0;
+    DWORD i;
+    LPWSTR *classes = NULL;
+
+    for (i = 0; i + 1 < size; i += 2)
+    {
+        if (data[i] == 0 && data[i + 1] == 0)
+        {
+            DWORD chars = (i - start) / sizeof(WCHAR);
+            LPWSTR name;
+            LPWSTR *newClasses;
+
+            if (chars)
+            {
+                if (chars >= MAX_THEME_CLASS_NAME)
+                {
+                    start = i + 2;
+                    continue;
+                }
+                name = malloc((chars + 1) * sizeof(WCHAR));
+                if (!name)
+                    break;
+                for (DWORD j = 0; j < chars; j++)
+                    memcpy(&name[j], data + start + j * sizeof(WCHAR), sizeof(WCHAR));
+                name[chars] = 0;
+
+                newClasses = realloc(classes, (count + 1) * sizeof(*classes));
+                if (!newClasses)
+                {
+                    free(name);
+                    break;
+                }
+                classes = newClasses;
+                classes[count++] = name;
+            }
+            start = i + 2;
+        }
+    }
+    tf->variantClasses = classes;
+    tf->variantClassCount = count;
+}
+
+static LPCWSTR MSSTYLES_GetVariantClass(PTHEME_FILE tf, INT classId)
+{
+    if (classId < 0 || (DWORD)classId >= tf->variantClassCount)
+        return NULL;
+    return tf->variantClasses[classId];
+}
+
+static void MSSTYLES_LinkClassOverrides(PTHEME_FILE tf)
+{
+    PTHEME_CLASS globals = MSSTYLES_FindClass(tf, NULL, L"globals");
+    PTHEME_CLASS cls = tf->classes;
+
+    while (cls)
+    {
+        if (*cls->szAppName)
+        {
+            cls->overrides = MSSTYLES_FindClass(tf, NULL, cls->szClassName);
+            if (!cls->overrides)
+                cls->overrides = globals;
+        }
+        else if (cls != globals)
+        {
+            cls->overrides = globals;
+        }
+        cls = cls->next;
+    }
+}
+
+static BOOL MSSTYLES_StoreVariantProperty(PTHEME_PARTSTATE ps,
+                                          const MSSTYLES_VARIANT_HEADER *header,
+                                          const BYTE *payload)
+{
+    PTHEME_PROPERTY prop;
+    INT zero = 0;
+
+    prop = MSSTYLES_AddProperty(ps, header->typeID, header->nameID, NULL, 0, FALSE);
+    if (!prop)
+        return FALSE;
+
+    if (MSSTYLES_IsVariantResourceType(header->typeID))
+    {
+        prop->uValueId = (ULONG_PTR)(DWORD)header->shortFlag;
+        prop->dwFlags |= TP_BINARY;
+        return TRUE;
+    }
+
+    switch (header->typeID)
+    {
+        case TMT_STRING:
+        case TMT_ENUM:
+            if (header->sizeInBytes >= sizeof(WCHAR))
+            {
+                prop->lpValue = (LPCWSTR)malloc((size_t)header->sizeInBytes);
+                if (!prop->lpValue)
+                    return FALSE;
+                memcpy((void *)prop->lpValue, payload, (size_t)header->sizeInBytes);
+                prop->dwValueLen = (DWORD)header->sizeInBytes / sizeof(WCHAR);
+                if (prop->dwValueLen)
+                    prop->dwValueLen--;
+                prop->dwFlags |= TP_BINARY;
+            }
+            return TRUE;
+        case TMT_INTLIST:
+        {
+            DWORD count = 0;
+
+            if (header->sizeInBytes)
+                count = (DWORD)MSSTYLES_ReadVariantInt(payload);
+            if (count > MAX_INTLIST_COUNT)
+                count = MAX_INTLIST_COUNT;
+            return MSSTYLES_SetBinaryValue(prop, payload, 4 + count * sizeof(INT));
+        }
+        case TMT_COLORLIST:
+            return MSSTYLES_SetBinaryValue(prop, payload, (DWORD)header->sizeInBytes);
+        case TMT_INT:
+        case TMT_SIZE:
+        case TMT_BOOL:
+        case TMT_COLOR:
+        case TMT_HIGHCONTRASTCOLORTYPE:
+            if (header->shortFlag == 0 && header->sizeInBytes >= sizeof(INT))
+                return MSSTYLES_SetBinaryValue(prop, payload, sizeof(INT));
+            return MSSTYLES_SetBinaryValue(prop, (const BYTE *)&zero, sizeof(zero));
+        case TMT_POSITION:
+            if (header->shortFlag == 0 && header->sizeInBytes >= 2 * sizeof(INT))
+                return MSSTYLES_SetBinaryValue(prop, payload, 2 * sizeof(INT));
+            return MSSTYLES_SetBinaryValue(prop, (const BYTE *)&zero, 2 * sizeof(zero));
+        case TMT_RECT:
+        case TMT_MARGINS:
+            if (header->shortFlag == 0 && header->sizeInBytes >= 4 * sizeof(INT))
+                return MSSTYLES_SetBinaryValue(prop, payload, 4 * sizeof(INT));
+            return MSSTYLES_SetBinaryValue(prop, (const BYTE *)&zero, 4 * sizeof(zero));
+        default:
+            if (header->shortFlag == 0 && header->sizeInBytes)
+                return MSSTYLES_SetBinaryValue(prop, payload, (DWORD)header->sizeInBytes);
+            return TRUE;
+    }
+}
+
+static void MSSTYLES_ParseVariant(PTHEME_FILE tf)
+{
+    HRSRC cmapRes;
+    HRSRC variantRes;
+    HGLOBAL cmapMem;
+    HGLOBAL variantMem;
+    const BYTE *cmap;
+    const BYTE *data;
+    DWORD cmapSize;
+    DWORD size;
+    DWORD cursor = 0;
+    MSSTYLES_VARIANT_HEADER header;
+
+    if (tf->wVersion < MSSTYLES_VERSION_4)
+        return;
+    cmapRes = FindResourceW(tf->hTheme, L"CMAP", L"CMAP");
+    variantRes = FindResourceW(tf->hTheme, L"NORMAL", L"VARIANT");
+    if (!cmapRes || !variantRes)
+        return;
+    cmapMem = LoadResource(tf->hTheme, cmapRes);
+    variantMem = LoadResource(tf->hTheme, variantRes);
+    if (!cmapMem || !variantMem)
+        return;
+    cmapSize = SizeofResource(tf->hTheme, cmapRes);
+    size = SizeofResource(tf->hTheme, variantRes);
+    cmap = LockResource(cmapMem);
+    data = LockResource(variantMem);
+    if (!cmap || !data || !size)
+        return;
+
+    MSSTYLES_LoadVariantClasses(tf, cmap, cmapSize);
+
+    while (size - cursor >= sizeof(header))
+    {
+        LPCWSTR className;
+        PTHEME_CLASS cls;
+        PTHEME_PARTSTATE ps;
+        const BYTE *payload;
+        DWORD payloadOffset;
+        DWORD payloadBytes;
+        DWORD advance;
+
+        header.nameID = MSSTYLES_ReadVariantInt(data + cursor);
+        header.typeID = MSSTYLES_ReadVariantInt(data + cursor + 4);
+        header.classID = MSSTYLES_ReadVariantInt(data + cursor + 8);
+        header.partID = MSSTYLES_ReadVariantInt(data + cursor + 12);
+        header.stateID = MSSTYLES_ReadVariantInt(data + cursor + 16);
+        header.shortFlag = MSSTYLES_ReadVariantInt(data + cursor + 20);
+        header.reserved = MSSTYLES_ReadVariantInt(data + cursor + 24);
+        header.sizeInBytes = MSSTYLES_ReadVariantInt(data + cursor + 28);
+
+        if (!MSSTYLES_IsValidVariantHeader(&header))
+            break;
+
+        className = MSSTYLES_GetVariantClass(tf, header.classID);
+        if (!className)
+            break;
+
+        payloadOffset = cursor + sizeof(header);
+        if (payloadOffset > size)
+            break;
+        payload = data + payloadOffset;
+        payloadBytes = MSSTYLES_VariantPayloadBytes(&header, payload);
+        if (payloadBytes > size - payloadOffset)
+            break;
+
+        cls = MSSTYLES_AddClass(tf, L"", className);
+        ps = MSSTYLES_AddPartState(cls, header.partID, header.stateID);
+        MSSTYLES_StoreVariantProperty(ps, &header, payload);
+
+        advance = payloadBytes + ((8 - (payloadBytes & 7)) & 7);
+        if (advance > size - cursor)
+            break;
+        cursor += sizeof(header) + advance;
+    }
+    MSSTYLES_LinkClassOverrides(tf);
+}
+
+void MSSTYLES_ParseTheme(PTHEME_FILE tf, BOOL setMetrics)
+{
+    if (!tf || tf->parsed)
+        return;
+    tf->parsed = TRUE;
+    MSSTYLES_ParseVariant(tf);
+    MSSTYLES_ParseThemeIni(tf, setMetrics);
 }
 
 /* Color-related state for theme ini parsing */
@@ -864,6 +1459,7 @@ static void parse_apply_color (struct PARSECOLORSTATE* state)
 {
     if (state->colorCount > 0)
 	SetSysColors(state->colorCount, state->colorElements, state->colorRgb);
+    MSSTYLES_EnsureVisibleEdgeColors();
     if (state->captionColors == 0xf)
 	SystemParametersInfoW (SPI_SETGRADIENTCAPTIONS, 0, (PVOID)TRUE, 0);
 }
@@ -1019,7 +1615,6 @@ static void parse_apply_nonclient (struct PARSENONCLIENTSTATE* state)
 static void MSSTYLES_ParseThemeIni(PTHEME_FILE tf, BOOL setMetrics)
 {
     PTHEME_CLASS cls;
-    PTHEME_CLASS globals;
     PTHEME_PARTSTATE ps;
     PUXINI_FILE ini;
     WCHAR szAppName[MAX_THEME_APP_NAME];
@@ -1035,6 +1630,8 @@ static void MSSTYLES_ParseThemeIni(PTHEME_FILE tf, BOOL setMetrics)
     LPCWSTR lpValue;
 
     ini = MSSTYLES_GetActiveThemeIni(tf);
+    if (ini == NULL)
+        return;
 
     while((lpName=UXINI_GetNextSection(ini, &dwLen))) {
         if(CompareStringW(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, lpName, dwLen, L"SysMetrics", -1) == CSTR_EQUAL) {
@@ -1111,24 +1708,7 @@ static void MSSTYLES_ParseThemeIni(PTHEME_FILE tf, BOOL setMetrics)
     }
 
     /* App/Class combos override values defined by the base class, map these overrides */
-    globals = MSSTYLES_FindClass(tf, NULL, L"globals");
-    cls = tf->classes;
-    while(cls) {
-        if(*cls->szAppName) {
-            cls->overrides = MSSTYLES_FindClass(tf, NULL, cls->szClassName);
-            if(!cls->overrides) {
-                TRACE("No overrides found for app %s class %s\n", debugstr_w(cls->szAppName), debugstr_w(cls->szClassName));
-            }
-            else {
-                cls->overrides = globals;
-            }
-        }
-        else {
-            /* Everything overrides globals..except globals */
-            if(cls != globals) cls->overrides = globals;
-        }
-        cls = cls->next;
-    }
+    MSSTYLES_LinkClassOverrides(tf);
     UXINI_CloseINI(ini);
 
     if(!tf->classes) {
@@ -1306,7 +1886,7 @@ PTHEME_CLASS MSSTYLES_OpenThemeClassFromFile(PTHEME_FILE tf, LPCWSTR pszAppName,
                                              LPCWSTR pszClassList, UINT dpi)
 {
     if (tf && !tf->classes)
-        MSSTYLES_ParseThemeIni(tf, FALSE);
+        MSSTYLES_ParseTheme(tf, FALSE);
     return open_theme_class(tf, pszAppName, NULL, pszClassList, dpi);
 }
 #endif
@@ -1580,7 +2160,7 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
     if (MSSTYLES_TryLoadPng(tc->hTheme, szFile, L"IMAGE", &img->image))
     {
         prepare_png_alpha(img->image, hasAlpha);
-        has_default = FALSE;
+        prepare_alpha(img->image, hasAlpha, &has_default);
     }
     else
     {
@@ -1590,6 +2170,11 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
 #if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
     }
 #endif
+    if (!img->image)
+    {
+        free(img);
+        return NULL;
+    }
     img->hasAlpha = *hasAlpha;
     img->hasDefaultTransparentColour = has_default;
     if (hasDefaultTransparentColour)
@@ -1613,6 +2198,140 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
     return image;
 }
 #endif
+
+#ifdef __REACTOS__
+static HBITMAP MSSTYLES_LoadBitmapByIdLocked(PTHEME_CLASS tc, ULONG_PTR uId,
+                                             BOOL* hasAlpha, BOOL *hasDefaultTransparentColour)
+#else
+static HBITMAP MSSTYLES_LoadBitmapById(PTHEME_CLASS tc, ULONG_PTR uId,
+                                       BOOL* hasAlpha, BOOL *hasDefaultTransparentColour)
+#endif
+{
+    WCHAR szFile[MAX_PATH];
+    LPCWSTR resourceName = MAKEINTRESOURCEW((WORD)uId);
+    PTHEME_IMAGE img;
+    BOOL has_default;
+
+    wsprintfW(szFile, L"#%u", (UINT)uId);
+    img = tc->tf->images;
+    while (img)
+    {
+        if (lstrcmpiW(szFile, img->name) == 0)
+        {
+            *hasAlpha = img->hasAlpha;
+            if (hasDefaultTransparentColour)
+                *hasDefaultTransparentColour = img->hasDefaultTransparentColour;
+            return img->image;
+        }
+        img = img->next;
+    }
+    img = malloc(sizeof(*img));
+#if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
+    if (MSSTYLES_TryLoadPngById(tc->hTheme, uId, L"IMAGE", &img->image))
+    {
+        prepare_png_alpha(img->image, hasAlpha);
+        prepare_alpha(img->image, hasAlpha, &has_default);
+    }
+    else
+    {
+#endif
+    img->image = LoadImageW(tc->hTheme, resourceName, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+    prepare_alpha(img->image, hasAlpha, &has_default);
+#if defined(__REACTOS__) && defined(ENABLE_PNG_SUPPORT)
+    }
+#endif
+    if (!img->image)
+    {
+        free(img);
+        return NULL;
+    }
+    img->hasAlpha = *hasAlpha;
+    img->hasDefaultTransparentColour = has_default;
+    if (hasDefaultTransparentColour)
+        *hasDefaultTransparentColour = has_default;
+    lstrcpyW(img->name, szFile);
+    img->next = tc->tf->images;
+    tc->tf->images = img;
+    return img->image;
+}
+
+#ifdef __REACTOS__
+static HBITMAP MSSTYLES_LoadBitmapById(PTHEME_CLASS tc, ULONG_PTR uId,
+                                       BOOL* hasAlpha, BOOL *hasDefaultTransparentColour)
+{
+    HBITMAP image;
+
+    EnterCriticalSection(&MSSTYLES_ImageLock);
+    image = MSSTYLES_LoadBitmapByIdLocked(tc, uId, hasAlpha, hasDefaultTransparentColour);
+    LeaveCriticalSection(&MSSTYLES_ImageLock);
+    return image;
+}
+#endif
+
+BOOL MSSTYLES_GetPropertyResourceId(PTHEME_PROPERTY tp, ULONG_PTR *uId)
+{
+    if (!tp || !uId || !(tp->dwFlags & TP_BINARY) ||
+        (tp->iPrimitiveType != TMT_FILENAME &&
+         tp->iPrimitiveType != TMT_FILENAME_LITE &&
+         tp->iPrimitiveType != TMT_DISKSTREAM &&
+         tp->iPrimitiveType != TMT_STREAM &&
+         tp->iPrimitiveType != TMT_FONT))
+        return FALSE;
+    *uId = tp->uValueId;
+    return TRUE;
+}
+
+BOOL MSSTYLES_GetPropertyStream(PTHEME_PROPERTY tp, LPCVOID *ppvStream,
+                                DWORD *pcbStream, HINSTANCE hInst)
+{
+    LPCWSTR type;
+    HRSRC resource;
+    HGLOBAL memory;
+
+    if (!tp || !ppvStream || !pcbStream)
+        return FALSE;
+    if (!(tp->dwFlags & TP_BINARY))
+        return FALSE;
+
+    switch (tp->iPrimitiveType)
+    {
+        case TMT_DISKSTREAM:
+        case TMT_STREAM:
+            type = L"STREAM";
+            break;
+        case TMT_FILENAME:
+        case TMT_FILENAME_LITE:
+            type = L"IMAGE";
+            break;
+        case TMT_FONT:
+            type = L"FONT";
+            break;
+        default:
+            return FALSE;
+    }
+
+    if (!hInst)
+        return FALSE;
+    resource = FindResourceW(hInst, (LPCWSTR)tp->uValueId, type);
+    if (!resource)
+        return FALSE;
+    memory = LoadResource(hInst, resource);
+    if (!memory)
+        return FALSE;
+    *pcbStream = SizeofResource(hInst, resource);
+    *ppvStream = LockResource(memory);
+    return *ppvStream != NULL && *pcbStream != 0;
+}
+
+HBITMAP MSSTYLES_LoadBitmapProperty(PTHEME_CLASS tc, PTHEME_PROPERTY tp,
+                                    BOOL* hasAlpha, BOOL *hasDefaultTransparentColour)
+{
+    ULONG_PTR id;
+
+    if (MSSTYLES_GetPropertyResourceId(tp, &id))
+        return MSSTYLES_LoadBitmapById(tc, id, hasAlpha, hasDefaultTransparentColour);
+    return MSSTYLES_LoadBitmap(tc, tp->lpValue, hasAlpha, hasDefaultTransparentColour);
+}
 
 static BOOL MSSTYLES_GetNextLong(LPCWSTR lpStringStart, LPCWSTR lpStringEnd, LPCWSTR *lpValEnd, LONG *value)
 {
@@ -1681,8 +2400,15 @@ static BOOL MSSTYLES_GetNextToken(LPCWSTR lpStringStart, LPCWSTR lpStringEnd, LP
 HRESULT MSSTYLES_GetPropertyBool(PTHEME_PROPERTY tp, BOOL *pfVal)
 {
     *pfVal = FALSE;
-    if(*tp->lpValue == 't' || *tp->lpValue == 'T')
+    if (tp->dwFlags & TP_BINARY)
+    {
+        if (tp->lpValue)
+            *pfVal = ((const BYTE *)tp->lpValue)[0] != 0;
+    }
+    else if (*tp->lpValue == 't' || *tp->lpValue == 'T')
+    {
         *pfVal = TRUE;
+    }
     return S_OK;
 }
 
@@ -1696,6 +2422,14 @@ HRESULT MSSTYLES_GetPropertyColor(PTHEME_PROPERTY tp, COLORREF *pColor)
     LPCWSTR lpEnd;
     LPCWSTR lpCur;
     int red, green, blue;
+
+    if (tp->dwFlags & TP_BINARY)
+    {
+        if (!tp->lpValue)
+            return E_PROP_ID_UNSUPPORTED;
+        *pColor = (COLORREF)MSSTYLES_ReadVariantInt((const BYTE *)tp->lpValue);
+        return S_OK;
+    }
 
     lpCur = tp->lpValue;
     lpEnd = tp->lpValue + tp->dwValueLen;
@@ -1753,6 +2487,9 @@ static HRESULT MSSTYLES_GetFont (LPCWSTR lpCur, LPCWSTR lpEnd,
 HRESULT MSSTYLES_GetPropertyFont(PTHEME_PROPERTY tp, HDC hdc, LOGFONTW *pFont)
 {
     LPCWSTR lpCur = tp->lpValue;
+
+    if (tp->dwFlags & TP_BINARY)
+        return E_PROP_ID_UNSUPPORTED;
     LPCWSTR lpEnd = tp->lpValue + tp->dwValueLen;
     HRESULT hr; 
 
@@ -1771,6 +2508,13 @@ HRESULT MSSTYLES_GetPropertyFont(PTHEME_PROPERTY tp, HDC hdc, LOGFONTW *pFont)
  */
 HRESULT MSSTYLES_GetPropertyInt(PTHEME_PROPERTY tp, int *piVal)
 {
+    if (tp->dwFlags & TP_BINARY)
+    {
+        if (!tp->lpValue)
+            return E_PROP_ID_UNSUPPORTED;
+        *piVal = MSSTYLES_ReadVariantInt((const BYTE *)tp->lpValue);
+        return S_OK;
+    }
     if(!MSSTYLES_GetNextInteger(tp->lpValue, (tp->lpValue + tp->dwValueLen), NULL, piVal)) {
         TRACE("Could not parse int property\n");
         return E_PROP_ID_UNSUPPORTED;
@@ -1788,6 +2532,23 @@ HRESULT MSSTYLES_GetPropertyIntList(PTHEME_PROPERTY tp, INTLIST *pIntList)
     int i;
     LPCWSTR lpCur = tp->lpValue;
     LPCWSTR lpEnd = tp->lpValue + tp->dwValueLen;
+
+    if (tp->dwFlags & TP_BINARY)
+    {
+        int count = 0;
+
+        if (!tp->lpValue)
+            return E_PROP_ID_UNSUPPORTED;
+        count = MSSTYLES_ReadVariantInt((const BYTE *)tp->lpValue);
+        if (count < 0)
+            count = 0;
+        if (count > MAX_INTLIST_COUNT)
+            count = MAX_INTLIST_COUNT;
+        for (i = 0; i < count; i++)
+            pIntList->iValues[i] = MSSTYLES_ReadVariantInt((const BYTE *)tp->lpValue + 4 + i * 4);
+        pIntList->iValueCount = count;
+        return S_OK;
+    }
 
     for(i=0; i < MAX_INTLIST_COUNT; i++) {
         if(!MSSTYLES_GetNextInteger(lpCur, lpEnd, &lpCur, &pIntList->iValues[i]))
@@ -1807,6 +2568,15 @@ HRESULT MSSTYLES_GetPropertyPosition(PTHEME_PROPERTY tp, POINT *pPoint)
     int x,y;
     LPCWSTR lpCur = tp->lpValue;
     LPCWSTR lpEnd = tp->lpValue + tp->dwValueLen;
+
+    if (tp->dwFlags & TP_BINARY)
+    {
+        if (!tp->lpValue)
+            return E_PROP_ID_UNSUPPORTED;
+        pPoint->x = MSSTYLES_ReadVariantInt((const BYTE *)tp->lpValue);
+        pPoint->y = MSSTYLES_ReadVariantInt((const BYTE *)tp->lpValue + 4);
+        return S_OK;
+    }
 
     if(!MSSTYLES_GetNextInteger(lpCur, lpEnd, &lpCur, &x)) {
         TRACE("Could not parse position property\n");
@@ -1828,6 +2598,12 @@ HRESULT MSSTYLES_GetPropertyPosition(PTHEME_PROPERTY tp, POINT *pPoint)
  */
 HRESULT MSSTYLES_GetPropertyString(PTHEME_PROPERTY tp, LPWSTR pszBuff, int cchMaxBuffChars)
 {
+    if (tp->dwFlags & TP_BINARY)
+    {
+        if ((tp->iPrimitiveType != TMT_STRING &&
+             tp->iPrimitiveType != TMT_ENUM) || !tp->lpValue)
+            return E_PROP_ID_UNSUPPORTED;
+    }
     lstrcpynW(pszBuff, tp->lpValue, min(tp->dwValueLen+1, cchMaxBuffChars));
     return S_OK;
 }
@@ -1841,6 +2617,19 @@ HRESULT MSSTYLES_GetPropertyRect(PTHEME_PROPERTY tp, RECT *pRect)
 {
     LPCWSTR lpCur = tp->lpValue;
     LPCWSTR lpEnd = tp->lpValue + tp->dwValueLen;
+
+    if (tp->dwFlags & TP_BINARY)
+    {
+        const BYTE *value = (const BYTE *)tp->lpValue;
+
+        if (!value)
+            return E_PROP_ID_UNSUPPORTED;
+        pRect->left = MSSTYLES_ReadVariantInt(value);
+        pRect->top = MSSTYLES_ReadVariantInt(value + 4);
+        pRect->right = MSSTYLES_ReadVariantInt(value + 8);
+        pRect->bottom = MSSTYLES_ReadVariantInt(value + 12);
+        return S_OK;
+    }
 
     MSSTYLES_GetNextLong(lpCur, lpEnd, &lpCur, &pRect->left);
     MSSTYLES_GetNextLong(lpCur, lpEnd, &lpCur, &pRect->top);
@@ -1861,6 +2650,19 @@ HRESULT MSSTYLES_GetPropertyMargins(PTHEME_PROPERTY tp, RECT *prc, MARGINS *pMar
 {
     LPCWSTR lpCur = tp->lpValue;
     LPCWSTR lpEnd = tp->lpValue + tp->dwValueLen;
+
+    if (tp->dwFlags & TP_BINARY)
+    {
+        const BYTE *value = (const BYTE *)tp->lpValue;
+
+        if (!value)
+            return E_PROP_ID_UNSUPPORTED;
+        pMargins->cxLeftWidth = MSSTYLES_ReadVariantInt(value);
+        pMargins->cxRightWidth = MSSTYLES_ReadVariantInt(value + 4);
+        pMargins->cyTopHeight = MSSTYLES_ReadVariantInt(value + 8);
+        pMargins->cyBottomHeight = MSSTYLES_ReadVariantInt(value + 12);
+        return S_OK;
+    }
 
     MSSTYLES_GetNextInteger(lpCur, lpEnd, &lpCur, &pMargins->cxLeftWidth);
     MSSTYLES_GetNextInteger(lpCur, lpEnd, &lpCur, &pMargins->cxRightWidth);

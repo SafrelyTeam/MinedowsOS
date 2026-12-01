@@ -474,7 +474,9 @@ Execute(LPTSTR Full, LPTSTR First, LPTSTR Rest, PARSED_COMMAND *Cmd)
 
         /* Set the console to standard mode */
         SetConsoleMode(ConStreamGetOSHandle(StdIn),
-                       ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+                       ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                       ENABLE_INSERT_MODE | ENABLE_QUICK_EDIT_MODE |
+                       ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT);
 
         if (CreateProcess(szFullName,
                           szFullCmdLine,
@@ -535,7 +537,9 @@ Execute(LPTSTR Full, LPTSTR First, LPTSTR Rest, PARSED_COMMAND *Cmd)
 
         /* Restore the default console mode */
         SetConsoleMode(ConStreamGetOSHandle(StdIn),
-                       ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+                       ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                       ENABLE_INSERT_MODE | ENABLE_QUICK_EDIT_MODE |
+                       ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT);
         SetConsoleMode(ConStreamGetOSHandle(StdOut),
                        ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT);
     }
@@ -2247,7 +2251,9 @@ Initialize(VOID)
     hIn  = ConStreamGetOSHandle(StdIn);
     SetConsoleMode(hOut, 0); // Reinitialize the console output mode
     SetConsoleMode(hOut, ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT);
-    SetConsoleMode(hIn , ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+    SetConsoleMode(hIn , ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                         ENABLE_INSERT_MODE | ENABLE_QUICK_EDIT_MODE |
+                         ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT);
 
     cmdLine = GetCommandLine();
     TRACE ("[command args: %s]\n", debugstr_aw(cmdLine));
@@ -2416,7 +2422,9 @@ static VOID Cleanup(VOID)
 
     /* Restore the default console mode */
     SetConsoleMode(ConStreamGetOSHandle(StdIn),
-                   ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+                   ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                   ENABLE_INSERT_MODE | ENABLE_QUICK_EDIT_MODE |
+                   ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT);
     SetConsoleMode(ConStreamGetOSHandle(StdOut),
                    ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT);
 

@@ -396,6 +396,8 @@ ShowCompletionMatches(
         for (;;)
         {
             ConInKey(&ir);
+            if (ir.EventType != KEY_EVENT)
+                continue;
             Key = ir.Event.KeyEvent.wVirtualKeyCode;
             if (Key == _T('Y') || Key == VK_SPACE)
                 break;

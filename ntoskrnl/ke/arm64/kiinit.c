@@ -1545,7 +1545,7 @@ KiInitializeSystem(_Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock)
         ARM64_DAIFCLR(0x4);
 
         /* KD is present right after banner; continue */
-        if (KdPollBreakIn())
+        if (!KdDebuggerNotPresent && KdPollBreakIn())
         {
             DbgBreakPointWithStatus(DBG_STATUS_CONTROL_C);
         }

@@ -1,0 +1,12 @@
+[0/2] Re-checking globbed directories...
+[0/7697] Performing build step for 'host-tools'
+ninja: no work to do.
+[1/7697] C:\Windows\system32\cmd.exe /C "cd /D C:\LiberNT\10.0-044\output-MinGW-amd64-debug\ntoskrnl && C:\Users\Kristian\AppData\Local\RosBE\pkgs\20261015\cmake-3.31.6\bin\cmake.exe -DNVS_KERNEL_ROOT=C:/LiberNT/10.0-044/ntoskrnl -P C:/LiberNT/10.0-044/ntoskrnl/nvs/check-standalone.cmake"
+-- NVS: no retired implementation or includes
+[3/10] Performing install step for 'host-tools'
+[4/10] Completed 'host-tools'
+[5/10] Generating sdk/lib/ci/catalog-optional.stamp, sdk/lib/ci/catalog-optional.always
+[6/10] Cataloging system images for code integrity
+Could not find platform independent libraries <prefix>
+[7/9] Building C object ntoskrnl/CMakeFiles/ntoskrnl.dir/ke/amd64/kiinit.c.obj
+[8/9] Linking C executable ntoskrnl\ntoskrnl.exe

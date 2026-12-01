@@ -2294,6 +2294,10 @@ co_WinPosBatchApply(PWINPOS_ENTRY Entry)
                                  NewWindowRect.right - NewWindowRect.left,
                                  NewWindowRect.bottom - NewWindowRect.top);
             }
+            else
+            {
+               REGION_SetRectRgn(CopyRgn, 0, 0, 0, 0);
+            }
          }
          else if ( OldWindowRect.left != NewWindowRect.left ||
                    OldWindowRect.top != NewWindowRect.top ||

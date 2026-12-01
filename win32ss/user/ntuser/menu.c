@@ -7,6 +7,7 @@
  */
 
 #include <win32k.h>
+#include <gdi/ntgdi/gdiobj.h>
 #include <reactos/dwmframe.h>
 DBG_DEFAULT_CHANNEL(UserMenu);
 
@@ -366,6 +367,19 @@ IntDestroyMenuObject(PMENU Menu, BOOL bRecurse)
    return FALSE;
 }
 
+static VOID
+MenuDeleteSharedFont(HFONT hFont)
+{
+    POBJ pobj;
+
+    if (!hFont)
+        return;
+
+    pobj = GDIOBJ_ReferenceObjectByHandle(hFont, GDIObjType_LFONT_TYPE);
+    if (pobj)
+        GDIOBJ_vDeleteObject(pobj);
+}
+
 BOOL
 MenuUpdateFont(VOID)
 {
@@ -404,17 +418,8 @@ MenuUpdateFont(VOID)
   ghMenuFont = hMenuFont;
   ghMenuFontBold = hMenuFontBold;
 
-  if (hOldMenuFont)
-  {
-    GreSetObjectOwner(hOldMenuFont, GDI_OBJ_HMGR_POWNED);
-    GreDeleteObject(hOldMenuFont);
-  }
-
-  if (hOldMenuFontBold)
-  {
-    GreSetObjectOwner(hOldMenuFontBold, GDI_OBJ_HMGR_POWNED);
-    GreDeleteObject(hOldMenuFontBold);
-  }
+  MenuDeleteSharedFont(hOldMenuFont);
+  MenuDeleteSharedFont(hOldMenuFontBold);
 
   return TRUE;
 }
@@ -2577,7 +2582,7 @@ static void FASTCALL MENU_DrawMenuItem(PWND Wnd, PMENU Menu, PWND WndOwner, HDC 
 
     if (lpitem->fType & MF_SYSMENU)
     {
-        if (!(Wnd->style & WS_MINIMIZE))
+        if ((Menu->fFlags & MNF_POPUP) && !(Wnd->style & WS_MINIMIZE))
         {
           NC_GetInsideRect(Wnd, &rect);
           UserDrawSysMenuButton(Wnd, hdc, &rect, lpitem->fState & (MF_HILITE | MF_MOUSESELECT));

@@ -243,7 +243,7 @@ KdInitSystem(
             /* Upcase it */
             _strupr(CommandLine);
 
-            /* Assume we'll disable KD */
+            /* Assume we'll enable KD by default (temporary debugging aid) */
             EnableKd = FALSE;
 
             /* Check for CRASHDEBUG, NODEBUG and just DEBUG */
@@ -347,7 +347,7 @@ KdInitSystem(
         else
         {
             /* No command line options? Disable debugger by default */
-            KdPitchDebugger = TRUE;
+            KdPitchDebugger = FALSE;
             EnableKd = FALSE;
         }
     }
@@ -467,7 +467,7 @@ KdInitSystem(
 
             /* Check for incoming break-in and break on symbol load
              * if requested, see ex/init.c!ExpLoadBootSymbols() */
-            KdBreakAfterSymbolLoad = KdPollBreakIn();
+            KdBreakAfterSymbolLoad = !KdDebuggerNotPresent && KdPollBreakIn();
         }
     }
     else

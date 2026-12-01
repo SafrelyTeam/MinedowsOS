@@ -235,7 +235,9 @@ DwmGpuSceneOcclusion(const DWM_WIN *Windows, ULONG Count,
             SetRectEmpty(&Cover);
         if (Captures || Window->AnimFlags != 0 ||
             (Window->LayerFlags & DWM_LWA_COLORKEY) ||
-            (Window->LayerFlags & (DWM_WINDOW_PREMULTIPLIED_ALPHA | DWM_WINDOW_FRAME_ALPHA)) ||
+            (Window->LayerFlags & (DWM_WINDOW_PREMULTIPLIED_ALPHA |
+                                   DWM_WINDOW_FRAME_ALPHA |
+                                   DWM_WINDOW_THEMED_FRAME)) ||
             (Window->BlurFlags & DWM_BLUR_ENABLE) ||
             ((Window->LayerFlags & DWM_LWA_ALPHA) && Window->Alpha < 255) ||
             !DwmGpuWindowGeometry(Window, Space->OriginX, Space->OriginY, &Geometry))
@@ -281,12 +283,12 @@ DwmGpuSceneAnimationDamage(const DWM_GPU_SCENE_CACHE *Cache,
      * only unions damage, and never permits resource or blur-cache reuse. */
     for (Index = 0; Index < Count; ++Index)
     {
-        if (Windows[Index].AnimFlags == 0)
-            continue;
-        DwmGpuSceneIncludeWindow(&Damage, &Windows[Index], Space);
+        if (Windows[Index].AnimFlags != 0)
+            DwmGpuSceneIncludeWindow(&Damage, &Windows[Index], Space);
         for (Other = 0; Cache->Valid && Other < Cache->Count; ++Other)
         {
-            if (Windows[Index].SurfaceId == Cache->Windows[Other].SurfaceId)
+            if (Windows[Index].SurfaceId == Cache->Windows[Other].SurfaceId &&
+                (Windows[Index].AnimFlags != 0 || Cache->Windows[Other].AnimFlags != 0))
             {
                 DwmGpuSceneIncludeWindow(&Damage, &Cache->Windows[Other], &Cache->Space);
                 break;

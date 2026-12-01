@@ -258,15 +258,13 @@ static PTHEME_PROPERTY UXTHEME_SelectImage(HTHEME hTheme, int iPartId, int iStat
                                         &reqsize)))
             {
                 /* fall back to size of Nth image */
-                WCHAR szPath[MAX_PATH];
                 int imagelayout = IL_HORIZONTAL;
                 int imagecount = 1;
                 BITMAP bmp;
                 HBITMAP hBmp;
                 BOOL hasAlpha;
 
-                lstrcpynW(szPath, fileProp->lpValue, min(fileProp->dwValueLen+1, ARRAY_SIZE(szPath)));
-                hBmp = MSSTYLES_LoadBitmap(hTheme, szPath, &hasAlpha, NULL);
+                hBmp = MSSTYLES_LoadBitmapProperty(hTheme, fileProp, &hasAlpha, NULL);
                 if(!hBmp) continue;
 
                 GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_IMAGELAYOUT, &imagelayout);
@@ -315,7 +313,6 @@ static HRESULT UXTHEME_LoadImage(HTHEME hTheme, int iPartId, int iStateId, const
     int imagecount = 1;
     int imagenum;
     BITMAP bmp;
-    WCHAR szPath[MAX_PATH];
     PTHEME_PROPERTY tp;
 
     tp = UXTHEME_SelectImage(hTheme, iPartId, iStateId, pRect, glyph, imageDpi);
@@ -323,10 +320,9 @@ static HRESULT UXTHEME_LoadImage(HTHEME hTheme, int iPartId, int iStateId, const
         FIXME("Couldn't determine image for part/state %d/%d, invalid theme?\n", iPartId, iStateId);
         return E_PROP_ID_UNSUPPORTED;
     }
-    lstrcpynW(szPath, tp->lpValue, min(tp->dwValueLen+1, ARRAY_SIZE(szPath)));
-    *hBmp = MSSTYLES_LoadBitmap(hTheme, szPath, hasImageAlpha, hasDefaultTransparentColour);
+    *hBmp = MSSTYLES_LoadBitmapProperty(hTheme, tp, hasImageAlpha, hasDefaultTransparentColour);
     if(!*hBmp) {
-        TRACE("Failed to load bitmap %s\n", debugstr_w(szPath));
+        TRACE("Failed to load bitmap\n");
         return HRESULT_FROM_WIN32(GetLastError());
     }
     
@@ -2143,9 +2139,37 @@ HRESULT WINAPI GetThemeBitmap(HTHEME hTheme, int iPartId, int iStateId,
 HRESULT WINAPI GetThemeStream(HTHEME hTheme, int iPartId, int iStateId, int iPropId,
                               void **ppvStream, DWORD *pcbStream, HINSTANCE hInst)
 {
-    FIXME("(%p,%d,%d,%d,%p,%p,%p) stub\n", hTheme, iPartId, iStateId, iPropId, ppvStream, pcbStream, hInst);
+    static const int streamPrimitives[] =
+    {
+        TMT_DISKSTREAM, TMT_STREAM, TMT_FILENAME, TMT_FILENAME_LITE, TMT_FONT
+    };
+    PTHEME_CLASS tc = (PTHEME_CLASS)hTheme;
+    PTHEME_PROPERTY tp;
+    HINSTANCE instance;
+    LPCVOID stream;
+    DWORD size;
+    UINT i;
 
-    return E_NOTIMPL;
+    TRACE("(%p,%d,%d,%d,%p,%p,%p)\n", hTheme, iPartId, iStateId, iPropId,
+          ppvStream, pcbStream, hInst);
+
+    if (!MSSTYLES_ValidateHandle(hTheme) || !ppvStream || !pcbStream)
+        return E_HANDLE;
+
+    *ppvStream = NULL;
+    *pcbStream = 0;
+    instance = hInst ? hInst : tc->hTheme;
+    for (i = 0; i < ARRAY_SIZE(streamPrimitives); ++i)
+    {
+        tp = MSSTYLES_FindProperty(tc, iPartId, iStateId, streamPrimitives[i], iPropId);
+        if (tp && MSSTYLES_GetPropertyStream(tp, &stream, &size, instance))
+        {
+            *ppvStream = (void *)stream;
+            *pcbStream = size;
+            return S_OK;
+        }
+    }
+    return E_PROP_ID_UNSUPPORTED;
 }
 
 /* compute part size for "borderfill" backgrounds */

@@ -221,9 +221,10 @@ STATUSBAR_DrawBackground (const STATUS_INFO *infoPtr, HDC hdc, const RECT *rect)
 #if __WINE_COMCTL32_VERSION == 6
     HTHEME theme = GetWindowTheme (infoPtr->Self);
 
-    if (theme)
+    if (theme &&
+        !IsThemeBackgroundPartiallyTransparent(theme, 0, 0) &&
+        SUCCEEDED(DrawThemeBackground(theme, hdc, 0, 0, rect, NULL)))
     {
-        DrawThemeBackground (theme, hdc, 0, 0, rect, NULL);
         return;
     }
 #endif

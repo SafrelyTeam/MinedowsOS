@@ -651,6 +651,7 @@ BootUiDialog(PCSTR Message, PCHAR Edit, ULONG Length)
     while (MachConsKbHit())
         MachConsGetCh();
     BootUiReadPointer(&Previous);
+    BootUiSetClip(0, 0, BootUiWidth, BootUiHeight);
     Lines = BootUiParagraph(Message, 0, 0, Width - 48, 0, 0);
     Visible = min(Lines, MaxLines);
     for (;;)
@@ -661,6 +662,8 @@ BootUiDialog(PCSTR Message, PCHAR Edit, ULONG Length)
         Top = (BootUiHeight - min(PanelHeight, BootUiHeight)) / 2;
         EditY = Top + 40 + Visible * LineHeight;
         ButtonY = Top + PanelHeight - 56;
+        BootUiBackground(BootUiHeight);
+        BootUiBrand();
         BootUiRect(Left, Top, Width, PanelHeight, 14, BOOTUI_PANEL, 255);
         BootUiParagraph(Message, Left + 24, Top + 24, Width - 48, Visible, Offset);
         if (Edit)
@@ -695,8 +698,8 @@ BootUiDialog(PCSTR Message, PCHAR Edit, ULONG Length)
         else if (Lines > Visible)
             BootUiCentered(ButtonY - LineHeight - 4, "Up / Down  Scroll message", Size, BOOTUI_MUTED);
         BootUiCursor();
-        VidFbPresent(BootUiPixels, Left, Top, Width, PanelHeight);
-        MachVideoSync();
+        BootUiPresent();
+        BootUiSetClip(0, 0, BootUiWidth, BootUiHeight);
         Key = 0;
         Extended = FALSE;
         for (;;)
@@ -721,7 +724,12 @@ BootUiDialog(PCSTR Message, PCHAR Edit, ULONG Length)
                 }
                 break;
             }
-            if (BootUiReadPointer(&Previous))
+            if (BootUiReadPointer(&Previous) &&
+                (BootUiPointer.LeftButton != Previous.LeftButton ||
+                 BootUiPointer.RightButton != Previous.RightButton ||
+                 BootUiPointer.Wheel ||
+                 BootUiPointer.X != Previous.X ||
+                 BootUiPointer.Y != Previous.Y))
             {
                 LONG Button = -1;
                 Remaining = -1;
@@ -777,9 +785,10 @@ BootUiDialog(PCSTR Message, PCHAR Edit, ULONG Length)
             MachSetInputTimer(0);
             UiKeepFirmwareScreen = KeepFirmwareScreen;
             UiProgressBar.Show = ShowProgress;
-            BootUiRect(Left, Top, Width, PanelHeight, 0, 0, 255);
-            VidFbPresent(BootUiPixels, Left, Top, Width, PanelHeight);
-            MachVideoSync();
+            BootUiBackground(BootUiHeight);
+            BootUiBrand();
+            BootUiPresent();
+            BootUiSetClip(0, 0, BootUiWidth, BootUiHeight);
             return Key == KEY_ENTER;
         }
         if (Extended)

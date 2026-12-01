@@ -331,6 +331,7 @@ VOID
 UefiLeaveBootServices(VOID)
 {
     UINTN MapKey;
+    EFI_STATUS Status;
     BOOLEAN MayAllocate = TRUE;
     ULONG Retry;
 
@@ -341,7 +342,8 @@ UefiLeaveBootServices(VOID)
 
         MayAllocate = FALSE;
 
-        if (!EFI_ERROR(GlobalSystemTable->BootServices->ExitBootServices(GlobalImageHandle, MapKey)))
+        Status = GlobalSystemTable->BootServices->ExitBootServices(GlobalImageHandle, MapKey);
+        if (!EFI_ERROR(Status))
         {
             BootServicesExitedFlag = TRUE;
             return;

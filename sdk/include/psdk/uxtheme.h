@@ -193,6 +193,116 @@ THEMEAPI GetThemeTextMetrics(HTHEME,HDC,int,int,TEXTMETRICW*);
 THEMEAPI GetThemeTransitionDuration(HTHEME,int,int,int,int,DWORD*);
 THEMEAPI_(HTHEME) GetWindowTheme(HWND);
 
+typedef enum TA_PROPERTY
+{
+    TAP_FLAGS,
+    TAP_TRANSFORMCOUNT,
+    TAP_STAGGERDELAY,
+    TAP_STAGGERDELAYCAP,
+    TAP_STAGGERDELAYFACTOR,
+    TAP_ZORDER,
+} TA_PROPERTY;
+
+typedef enum TA_PROPERTY_FLAG
+{
+    TAPF_NONE = 0x0,
+    TAPF_HASSTAGGER = 0x1,
+    TAPF_ISRTLAWARE = 0x2,
+    TAPF_ALLOWCOLLECTION = 0x4,
+    TAPF_HASBACKGROUND = 0x8,
+    TAPF_HASPERSPECTIVE = 0x10,
+} TA_PROPERTY_FLAG;
+
+DEFINE_ENUM_FLAG_OPERATORS(TA_PROPERTY_FLAG);
+
+THEMEAPI GetThemeAnimationProperty(HTHEME,int,int,TA_PROPERTY,void*,DWORD,DWORD*);
+
+typedef enum TA_TRANSFORM_TYPE
+{
+    TATT_TRANSLATE_2D,
+    TATT_SCALE_2D,
+    TATT_OPACITY,
+    TATT_CLIP,
+} TA_TRANSFORM_TYPE;
+
+typedef enum TA_TRANSFORM_FLAG
+{
+    TATF_NONE = 0x0,
+    TATF_TARGETVALUES_USER = 0x1,
+    TATF_HASINITIALVALUES = 0x2,
+    TATF_HASORIGINVALUES = 0x4,
+} TA_TRANSFORM_FLAG;
+
+DEFINE_ENUM_FLAG_OPERATORS(TA_TRANSFORM_FLAG);
+
+#include <pshpack8.h>
+typedef struct TA_TRANSFORM
+{
+    TA_TRANSFORM_TYPE eTransformType;
+    DWORD dwTimingFunctionId;
+    DWORD dwStartTime;
+    DWORD dwDurationTime;
+    TA_TRANSFORM_FLAG eFlags;
+} TA_TRANSFORM, *PTA_TRANSFORM;
+
+typedef struct TA_TRANSFORM_2D
+{
+    TA_TRANSFORM header;
+    float rX;
+    float rY;
+    float rInitialX;
+    float rInitialY;
+    float rOriginX;
+    float rOriginY;
+} TA_TRANSFORM_2D, *PTA_TRANSFORM_2D;
+
+typedef struct TA_TRANSFORM_OPACITY
+{
+    TA_TRANSFORM header;
+    float rOpacity;
+    float rInitialOpacity;
+} TA_TRANSFORM_OPACITY, *PTA_TRANSFORM_OPACITY;
+
+typedef struct TA_TRANSFORM_CLIP
+{
+    TA_TRANSFORM header;
+    float rLeft;
+    float rTop;
+    float rRight;
+    float rBottom;
+    float rInitialLeft;
+    float rInitialTop;
+    float rInitialRight;
+    float rInitialBottom;
+} TA_TRANSFORM_CLIP, *PTA_TRANSFORM_CLIP;
+#include <poppack.h>
+
+THEMEAPI GetThemeAnimationTransform(HTHEME,int,int,DWORD,TA_TRANSFORM*,DWORD,DWORD*);
+
+typedef enum TA_TIMINGFUNCTION_TYPE
+{
+    TTFT_UNDEFINED,
+    TTFT_CUBIC_BEZIER,
+} TA_TIMINGFUNCTION_TYPE;
+
+#include <pshpack8.h>
+typedef struct TA_TIMINGFUNCTION
+{
+    TA_TIMINGFUNCTION_TYPE eTimingFunctionType;
+} TA_TIMINGFUNCTION, *PTA_TIMINGFUNCTION;
+
+typedef struct TA_CUBIC_BEZIER
+{
+    TA_TIMINGFUNCTION header;
+    float rX0;
+    float rY0;
+    float rX1;
+    float rY1;
+} TA_CUBIC_BEZIER, *PTA_CUBIC_BEZIER;
+#include <poppack.h>
+
+THEMEAPI GetThemeTimingFunction(HTHEME,int,TA_TIMINGFUNCTION*,DWORD,DWORD*);
+
 #define HTTB_BACKGROUNDSEG          0x0000
 #define HTTB_FIXEDBORDER            0x0002
 #define HTTB_CAPTION                0x0004

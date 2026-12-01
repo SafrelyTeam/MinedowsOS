@@ -14,6 +14,13 @@ foreach(_file ${TEXTFILES})
     list(APPEND _converted_files ${_converted_file})
 endforeach()
 
+list(APPEND _converted_files
+    ${CMAKE_CURRENT_SOURCE_DIR}/generated/cmap.bin
+    ${CMAKE_CURRENT_SOURCE_DIR}/generated/vmap.bin
+    ${CMAKE_CURRENT_SOURCE_DIR}/generated/variant_normal.bin
+    ${CMAKE_CURRENT_SOURCE_DIR}/animation/AMAP
+    ${CMAKE_CURRENT_SOURCE_DIR}/atlas/win8rp.png)
+
 set_source_files_properties(win8.rc PROPERTIES OBJECT_DEPENDS "${_converted_files}")
 add_library(win8.msstyles MODULE win8.rc)
 set_module_type(win8.msstyles module)

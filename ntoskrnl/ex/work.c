@@ -45,6 +45,7 @@
 
 /* The actual worker queue array */
 EX_WORK_QUEUE ExWorkerQueue[MaximumWorkQueue];
+static BOOLEAN ExpWorkQueuesInitialized = FALSE;
 static ULONG ExpStaticWorkerCounts[MaximumWorkQueue];
 
 /* Accounting of the total threads and registry hacked threads */
@@ -549,9 +550,27 @@ ExpWorkerThreadBalanceManager(IN PVOID Context)
 CODE_SEG("INIT")
 VOID
 NTAPI
-ExpInitializeWorkerThreads(VOID)
+ExpInitializeWorkQueues(VOID)
 {
     ULONG WorkQueueType;
+
+    if (ExpWorkQueuesInitialized)
+        return;
+
+    for (WorkQueueType = 0; WorkQueueType < MaximumWorkQueue; WorkQueueType++)
+    {
+        RtlZeroMemory(&ExWorkerQueue[WorkQueueType], sizeof(EX_WORK_QUEUE));
+        KeInitializeQueue(&ExWorkerQueue[WorkQueueType].WorkerQueue, 0);
+    }
+
+    ExpWorkQueuesInitialized = TRUE;
+}
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+ExpInitializeWorkerThreads(VOID)
+{
     ULONG CriticalThreads, DelayedThreads;
     HANDLE ThreadHandle;
     PETHREAD Thread;
@@ -583,12 +602,7 @@ ExpInitializeWorkerThreads(VOID)
     ExpStaticWorkerCounts[HyperCriticalWorkQueue] = EX_HYPERCRITICAL_WORK_THREADS;
 
     /* Initialize the Array */
-    for (WorkQueueType = 0; WorkQueueType < MaximumWorkQueue; WorkQueueType++)
-    {
-        /* Clear the structure and initialize the queue */
-        RtlZeroMemory(&ExWorkerQueue[WorkQueueType], sizeof(EX_WORK_QUEUE));
-        KeInitializeQueue(&ExWorkerQueue[WorkQueueType].WorkerQueue, 0);
-    }
+    ExpInitializeWorkQueues();
 
     /* Only the critical queue uses dynamic threads for load scaling */
     ExWorkerQueue[CriticalWorkQueue].Info.MakeThreadsAsNecessary = TRUE;

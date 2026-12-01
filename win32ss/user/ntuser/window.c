@@ -2806,7 +2806,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
 
    /* Give the compositor a backing (redirection) surface for this window when
     * composition is enabled (no-op otherwise). */
-   IntCompositionOnWindowCreate(Window);
+   IntCompositionOnWindowFirstCreate(Window);
 
 cleanup:
    if (!ret)
@@ -3150,9 +3150,11 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
    if ((Window->style & WS_CHILD) && !(ti->TIF_flags & TIF_INCLEANUP))
    {
       IntSendParentNotify(Window, WM_DESTROY);
-   }
+    }
+    if (AtomDwmClosing != 0)
+        UserSetProp(Window, AtomDwmClosing, (HANDLE)1, FALSE);
 
-   /* Hide the window */
+    /* Hide the window */
    if (Window->style & WS_VISIBLE)
    {
       if (Window->style & WS_CHILD)

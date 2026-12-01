@@ -4,10 +4,11 @@ list(APPEND SOURCE
     srvpage.c
     systempage.c
     startuppage.c
-    freeldrpage.c
+    bootpage.c
     generalpage.c
     msconfig.c
-    precomp.h)
+    precomp.h
+    ../cmdutils/bcdutil.c)
 
 add_rc_deps(msconfig.rc ${CMAKE_CURRENT_SOURCE_DIR}/res/msconfig.ico)
 add_executable(msconfig ${SOURCE} msconfig.rc)

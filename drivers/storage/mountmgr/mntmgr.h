@@ -184,6 +184,7 @@ typedef struct _UNIQUE_ID_WORK_ITEM
 #define LETTER_POSITION     0xC
 #define COLON_POSITION      0xD
 #define DRIVE_LETTER_LENGTH 0x1C
+#define MAX_DRIVE_NUMBER_DIGITS 10
 
 /* mountmgr.c */
 
@@ -200,6 +201,16 @@ extern UNICODE_STRING Global;
 extern UNICODE_STRING Volume;
 extern KEVENT UnloadEvent;
 extern LONG Unloading;
+
+NTSTATUS
+MountMgrBuildDriveNumberName(
+    _Out_ PUNICODE_STRING DriveNumber,
+    _In_ ULONG Number);
+
+BOOLEAN
+MountMgrIsDriveNumber(
+    _In_ PUNICODE_STRING SymbolicLinkName,
+    _Out_ PULONG NumberChars);
 
 CODE_SEG("INIT")
 DRIVER_INITIALIZE DriverEntry;

@@ -5,6 +5,7 @@ include_directories(${REACTOS_SOURCE_DIR}/win32ss/include)
 spec2def(uxtheme.dll uxtheme.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    animation.c
     buffer.c
     dialog.c
     draw.c
@@ -46,8 +47,8 @@ set_module_type(uxtheme win32dll)
 target_link_libraries(uxtheme wine win32ksys ${PSEH_LIB})
 add_delay_importlibs(uxtheme msimg32 dwmapi)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
-    add_importlibs(uxtheme user32_vista user32 advapi32 gdiplus gdi32 shlwapi msvcrt kernel32 ntdll)
+    add_importlibs(uxtheme user32 advapi32 gdiplus gdi32 shlwapi msvcrt kernel32 ntdll)
 else()
-    add_importlibs(uxtheme user32_vista user32 advapi32 gdi32 msvcrt kernel32_vista kernel32 ntdll)
+    add_importlibs(uxtheme user32 advapi32 gdi32 msvcrt kernel32 ntdll)
 endif()
 add_cd_file(TARGET uxtheme DESTINATION reactos/system32 FOR all)

@@ -23,11 +23,14 @@
 #define KEY_F10         0x44
 #define KEY_HOME        0x47
 #define KEY_UP          0x48
+#define KEY_PAGEUP      0x49
 #define KEY_LEFT        0x4B
 #define KEY_RIGHT       0x4D
 #define KEY_END         0x4F
 #define KEY_DOWN        0x50
+#define KEY_PAGEDOWN    0x51
 #define KEY_DELETE      0x53
+#define KEY_IGNORED     0x7F
 
 #define BMUI_ATTR_NORMAL    0x07
 #define BMUI_ATTR_BRIGHT    0x0F

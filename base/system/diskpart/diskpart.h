@@ -491,6 +491,13 @@ inactive_main(
     _In_ PWSTR *argv);
 
 /* interpreter.c */
+PCOMMAND
+ResolveCommand(
+    _In_ INT argc,
+    _In_ PWSTR *argv,
+    _Out_opt_ PBOOL pbAmbiguous,
+    _Out_writes_opt_(argc) PWSTR *ResolvedArgv);
+
 EXIT_CODE
 InterpretScript(
     _In_ LPWSTR line);

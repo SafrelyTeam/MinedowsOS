@@ -9,6 +9,48 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserPainting);
 
+#define CAPTION_KEY_WOW64_64KEY 0x00000100
+
+static BOOL
+UserCaptionLeftMarginEnabled(void)
+{
+    DWORD Value = 1;
+    HANDLE Key;
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING KeyName, ValueName;
+    KEY_VALUE_PARTIAL_INFORMATION Partial;
+    ULONG Length = sizeof(Partial) + sizeof(Value);
+
+    if (RegReadUserSetting(L"Software\\Microsoft\\Windows\\DWM",
+                           L"DisableModernBorders",
+                           REG_DWORD,
+                           &Value,
+                           sizeof(Value)))
+        return Value == 0;
+
+    RtlInitUnicodeString(&KeyName,
+                         L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows\\DWM");
+    InitializeObjectAttributes(&Attributes, &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | CAPTION_KEY_WOW64_64KEY,
+                              &Attributes)))
+        return TRUE;
+
+    RtlInitUnicodeString(&ValueName, L"DisableModernBorders");
+    if (!NT_SUCCESS(ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation,
+                                    &Partial, Length, &Length)) ||
+        Partial.Type != REG_DWORD || Partial.DataLength != sizeof(Value))
+    {
+        ZwClose(Key);
+        return TRUE;
+    }
+
+    RtlCopyMemory(&Value, Partial.Data, sizeof(Value));
+    ZwClose(Key);
+    return Value == 0;
+}
+
 BOOL UserExtTextOutW(HDC hdc, INT x, INT y, UINT flags, PRECTL lprc,
                      LPCWSTR lpString, UINT count);
 
@@ -1549,7 +1591,7 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
          RECTL_vSetEmptyRect(&Ps->rcPaint);
    }
 
-   Window->state &= ~WNDS_INTERNALPAINT;
+    Window->state &= ~WNDS_INTERNALPAINT;
 
    if ( Erase &&               // Set to erase,
         type != NULLREGION &&  // don't erase if the clip box is empty,
@@ -2313,6 +2355,9 @@ BOOL UserDrawCaption(
          goto cleanup;
       }
    }
+
+   if (UserCaptionLeftMarginEnabled())
+       Rect.left += 4;
 
    /* Draw icon */
    if (HasIcon)

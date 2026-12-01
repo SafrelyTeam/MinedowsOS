@@ -367,6 +367,27 @@ Cleanup:
     return Ret;
 }
 
+static BOOL
+ThemeIsLegacyRendering(HWND hWnd)
+{
+    HWND Root = GetAncestor(hWnd, GA_ROOT);
+
+    if (GetPropW(Root, DWM_PROP_FORCED_LEGACY_RENDERING) != NULL)
+        return TRUE;
+    return GetPropW(Root, DWM_PROP_LEGACY_RENDERING) != NULL;
+}
+
+static BOOL
+ThemeIsBasicRendering(HWND hWnd)
+{
+    HWND Root = GetAncestor(hWnd, GA_ROOT);
+
+    if (GetPropW(Root, DWM_PROP_FORCED_BASIC_THEME) != NULL)
+        return TRUE;
+    return (ULONG_PTR)GetPropW(Root, DWM_PROP_NC_RENDERING_POLICY) ==
+           DWM_NC_RENDERING_DISABLED;
+}
+
 int OnPostWinPosChanged(HWND hWnd, WINDOWPOS* pWinPos)
 {
     PWND_DATA_ENTRY Entry;
@@ -384,7 +405,8 @@ int OnPostWinPosChanged(HWND hWnd, WINDOWPOS* pWinPos)
     pwndData = Entry->Data;
     Clear = (style & WS_CAPTION) != WS_CAPTION || !UXTHEME_IsAppThemed() ||
             !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT) ||
-            (!(style & WS_CHILD) && IsCompositionActive());
+            (!(style & WS_CHILD) && IsCompositionActive()) ||
+            ThemeIsLegacyRendering(hWnd);
     AcquireSRWLockExclusive(&g_WndDataLock);
     if (!ThemeWndDataCurrentLocked(Entry))
         goto Unlock;
@@ -462,7 +484,8 @@ ThemeDefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 
     if(!UXTHEME_IsAppThemed() ||
        !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT) ||
-       (pwndData && pwndData->HasAppDefinedRgn))
+       (pwndData && pwndData->HasAppDefinedRgn) ||
+       ThemeIsLegacyRendering(hWnd))
     {
         return g_user32ApiHook.DefWindowProcW(hWnd,
                                             Msg,
@@ -487,7 +510,8 @@ ThemeDefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 
     if(!UXTHEME_IsAppThemed() ||
        !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT) ||
-       (pwndData && pwndData->HasAppDefinedRgn))
+       (pwndData && pwndData->HasAppDefinedRgn) ||
+       ThemeIsLegacyRendering(hWnd))
     {
         return g_user32ApiHook.DefWindowProcA(hWnd,
                                             Msg,
@@ -508,6 +532,12 @@ ThemeDwmUpdateThemedFrame(HWND hWnd)
     if (GetAncestor(hWnd, GA_PARENT) != GetDesktopWindow())
         return;
 
+    if (ThemeIsLegacyRendering(hWnd) || ThemeIsBasicRendering(hWnd))
+    {
+        RemovePropW(hWnd, DWM_PROP_THEMED_FRAME);
+        return;
+    }
+
     if (UXTHEME_IsAppThemed() && GetNCCaptionTheme(hWnd, GetWindowLongW(hWnd, GWL_STYLE)))
         SetPropW(hWnd, DWM_PROP_THEMED_FRAME, (HANDLE)1);
     else
@@ -517,8 +547,34 @@ ThemeDwmUpdateThemedFrame(HWND hWnd)
 static BOOL CALLBACK
 ThemeNotifyColorScheme(HWND hWnd, LPARAM lParam)
 {
+    PWND_DATA pwndData = ThemeGetWndData(hWnd);
+
+    if (pwndData != NULL)
+    {
+        if (pwndData->hTabBackgroundBrush != NULL)
+        {
+            DeleteObject(pwndData->hTabBackgroundBrush);
+            pwndData->hTabBackgroundBrush = NULL;
+        }
+        if (pwndData->hTabBackgroundBmp != NULL)
+        {
+            DeleteObject(pwndData->hTabBackgroundBmp);
+            pwndData->hTabBackgroundBmp = NULL;
+        }
+        if (pwndData->hthemeWindow)
+        {
+            CloseThemeData(pwndData->hthemeWindow);
+            pwndData->hthemeWindow = NULL;
+        }
+        if (pwndData->hthemeScrollbar)
+        {
+            CloseThemeData(pwndData->hthemeScrollbar);
+            pwndData->hthemeScrollbar = NULL;
+        }
+        pwndData->DirtyThemeRegion = TRUE;
+    }
     SendNotifyMessageW(hWnd, WM_SYSCOLORCHANGE, 0, 0);
-    SendNotifyMessageW(hWnd, WM_THEMECHANGED, TRUE, 0);
+    RedrawWindow(hWnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
     return TRUE;
 }
 
@@ -539,6 +595,9 @@ ThemeNotifyProcessColorScheme(HWND hWnd, LPARAM lParam)
 static LRESULT CALLBACK
 ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR ret,PDWORD unknown)
 {
+    if (ThemeIsLegacyRendering(hWnd))
+        return 0;
+
     if (Msg == WM_WINDOWPOSCHANGING || Msg == WM_WINDOWPOSCHANGED)
     {
         PWND_DATA_ENTRY Entry;
@@ -581,11 +640,21 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
                 ThemeCalculateCaptionButtonsPos(hWnd, NULL);
             break;
         }
+        case WM_DWMCOMPOSITIONCHANGED:
         case WM_THEMECHANGED:
         {
-            PWND_DATA pwndData = ThemeGetWndData(hWnd);
+            PWND_DATA pwndData;
 
-            if (GetAncestor(hWnd, GA_PARENT) == GetDesktopWindow())
+            if (Msg == WM_THEMECHANGED && lParam == DWM_THEMECHANGED_COLOR_ONLY)
+            {
+                ThemeNotifyColorScheme(hWnd, 0);
+                break;
+            }
+
+            pwndData = ThemeGetWndData(hWnd);
+
+            if (Msg == WM_THEMECHANGED &&
+                GetAncestor(hWnd, GA_PARENT) == GetDesktopWindow())
                 UXTHEME_ReloadTheme(TRUE);
 
             if (pwndData == NULL)
@@ -620,6 +689,10 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
                 ThemeCalculateCaptionButtonsPos(hWnd, NULL);
 
             pwndData->DirtyThemeRegion = TRUE;
+            if (Msg == WM_DWMCOMPOSITIONCHANGED)
+                SetWindowPos(hWnd, NULL, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                             SWP_NOACTIVATE | SWP_FRAMECHANGED);
             break;
         }
         case WM_NCCREATE:
@@ -663,7 +736,8 @@ ThemePostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR
         }
         case WM_PAINT:
         {
-            ThemeDwmRepaintCaptionButtons(hWnd);
+            if (!ThemeIsLegacyRendering(hWnd))
+                ThemeDwmRepaintCaptionButtons(hWnd);
             return 0;
         }
         case WM_NCDESTROY:

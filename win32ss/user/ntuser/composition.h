@@ -48,6 +48,7 @@ typedef struct _WND_REDIRECT
     BOOL      FrontScaled;
     POINTL    FrontOffset;
     RECTL     rcFrontClient;
+    ULONG     FrontScrollFlags;
     LONGLONG  HeldTime;
     LONGLONG  AllocFailTime;/* last backing-alloc failure (backoff, 100ns)    */
     /* Full WDDM adapters provide CDD-owned shared allocations. Display-only
@@ -127,9 +128,13 @@ NTSTATUS IntCompositionDwmOpenSurface(_In_ PVOID pUser);
 NTSTATUS IntCompositionDwmDxSurface(_In_ PVOID pUser);
 NTSTATUS IntCompositionDwmSetBlur(_In_ PVOID pUser);
 NTSTATUS IntCompositionDwmSetGpuOutput(_In_ PVOID pUser);
+NTSTATUS IntCompositionDwmSetRenderType(_In_ DWORD RenderType);
 
 /* Layered-window alpha/colorkey for the dwm frame descriptor (layered.c). */
 BOOL FASTCALL IntCompositionGetLayered(PWND pWnd, BYTE *pAlpha, COLORREF *pKey, DWORD *pFlags);
+BOOL IntCompositionHasBasicRendering(_In_ PWND Wnd);
+BOOL IntCompositionHasLegacyRendering(_In_ PWND Wnd);
+BOOL IntIsConsoleWindow(_In_ PWND Wnd);
 
 /* Redirection surface for a window (NULL when composition is off or the window
  * is not redirected — callers then fall back to the primary). */
@@ -161,6 +166,7 @@ BOOL IntCompositionIsGLWindow(_In_opt_ PWND Wnd);
 /* Window lifetime hooks (called from co_UserCreateWindowEx / co_UserFreeWindow /
  * co_WinPosSetWindowPos). */
 VOID IntCompositionOnWindowCreate(_In_ PWND Wnd);
+VOID IntCompositionOnWindowFirstCreate(_In_ PWND Wnd);
 VOID IntCompositionOnWindowDestroy(_In_ PWND Wnd);
 VOID IntCompositionOnWindowResize(_In_ PWND Wnd);
 
@@ -172,6 +178,8 @@ VOID IntCompositionOnDisplayChangeEnd(VOID);
 VOID IntCompositionDamageWindow(_In_opt_ PWND Wnd);
 VOID IntCompositionAnimateMove(_In_opt_ PWND Wnd, _In_opt_ const RECTL *From);
 VOID IntCompositionDamageWindowMetadata(_In_opt_ PWND Wnd);
+VOID IntCompositionDamageFrameMetadata(_In_opt_ PWND Wnd, _In_ ATOM Atom,
+                                       _In_ ULONG_PTR OldValue, _In_ ULONG_PTR NewValue);
 BOOLEAN IntCompositionIsFrameAtom(_In_ ATOM Atom);
 
 /* Damage from the GDI blit path (DC_vFinishBlit): a backing surface was drawn

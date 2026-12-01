@@ -51,7 +51,7 @@ typedef struct _MSSTYLES_CLASS_MAP {
 
 typedef struct _MSSTYLES_CLASS_NAME {
     const MSSTYLES_CLASS_MAP *lpMap;
-    WCHAR pszClass[12];
+    WCHAR pszClass[16];
 } MSSTYLES_CLASS_NAME, *PMSSTYLES_CLASS_NAME;
 
 /***********************************************************************
@@ -1416,12 +1416,14 @@ static const MSSTYLES_CLASS_MAP classWindow[] = {
 /* Map class names to part/state maps */
 static const MSSTYLES_CLASS_NAME mapClass[] = {
     {classButton, L"BUTTON"},
-    {classClock, L"CLOCK"},
+    {classButton, L"CHECKBOX"},
+    {classButton, L"RADIOBUTTON"},    {classClock, L"CLOCK"},
     {classCombobox, L"COMBOBOX"},
     {classEdit, L"EDIT"},
     {classExplorerbar, L"EXPLORERBAR"},
     {classHeader, L"HEADER"},
     {classListview, L"LISTVIEW"},
+    {classListview, L"LISTVIEWSTYLE"},
     {classMenu, L"MENU"},
     {classMenuband, L"MENUBAND"},
     {classNavigation, L"NAVIGATION"},
@@ -1441,7 +1443,9 @@ static const MSSTYLES_CLASS_NAME mapClass[] = {
     {classTrackbar, L"TRACKBAR"},
     {classTraynotify, L"TRAYNOTIFY"},
     {classTreeview, L"TREEVIEW"},
-    {classWindow, L"WINDOW"}
+    {classTreeview, L"TREEVIEWSTYLE"},
+    {classWindow, L"WINDOW"},
+    {classWindow, L"WINDOWSTYLE"}
 };
 
 BOOL MSSTYLES_LookupPartState(LPCWSTR pszClass, LPCWSTR pszPart, LPCWSTR pszState, int *iPartId, int *iStateId)

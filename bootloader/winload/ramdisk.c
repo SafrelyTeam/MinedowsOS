@@ -16,6 +16,8 @@
 #define RD_READ_CHUNK         0x1000000
 #define RD_PATH_CHARS         260
 #define RD_NAME_CHARS         256
+#define RD_PROGRESS_PATH_CHARS 1024
+#define RD_DISPLAY_PATH_CHARS 48
 
 #define ISO_BLOCK_SIZE        2048
 #define ISO_DESCRIPTOR_BLOCK  16
@@ -43,23 +45,83 @@ static ULONGLONG RdSize;
 static ULONGLONG RdTotalBytes;
 static ULONGLONG RdCopiedBytes;
 static ULONG RdPercent;
+static CHAR RdCurrentFile[RD_PROGRESS_PATH_CHARS];
+static CHAR RdCurrentStep[16];
+static ULONG RdStatusLength;
 static PCSTR RdSkipRootName;
 static const UCHAR RdWimMagic[] = {'M', 'S', 'W', 'I', 'M', 0, 0, 0};
 
 static
 VOID
 RdAdvance(
-    _In_ ULONGLONG Bytes)
+    _In_ ULONGLONG Bytes,
+    _In_ PCSTR CurrentFile,
+    _In_ PCSTR CurrentStep)
 {
+    CHAR DisplayFile[RD_DISPLAY_PATH_CHARS];
     ULONG Percent;
+    ULONG PathLength = 0;
+    ULONG StepLength;
+    ULONG DisplayLength;
+    ULONG TailLength;
+    ULONG i;
+    ULONG StatusLength;
 
     RdCopiedBytes = min(RdCopiedBytes + Bytes, RdTotalBytes);
     Percent = (ULONG)(RdCopiedBytes * 100 / RdTotalBytes);
-    if (Percent == RdPercent)
+
+    while (PathLength < sizeof(RdCurrentFile) - 1 && CurrentFile[PathLength] != ANSI_NULL)
+        PathLength++;
+
+    if (strcmp(RdCurrentFile, CurrentFile) != 0 ||
+        strcmp(RdCurrentStep, CurrentStep) != 0)
+    {
+        RtlCopyMemory(RdCurrentFile, CurrentFile, PathLength);
+        RdCurrentFile[PathLength] = ANSI_NULL;
+        RtlStringCbCopyA(RdCurrentStep, sizeof(RdCurrentStep), CurrentStep);
+    }
+    else if (Percent == RdPercent)
+    {
         return;
+    }
 
     RdPercent = Percent;
-    FwPrint(L"\rLoading files... %lu%%", Percent);
+
+    StepLength = strlen(RdCurrentStep);
+    if (StepLength + 1 + PathLength < sizeof(DisplayFile))
+    {
+        RtlCopyMemory(DisplayFile, RdCurrentStep, StepLength);
+        DisplayFile[StepLength] = ' ';
+        RtlCopyMemory(DisplayFile + StepLength + 1, RdCurrentFile, PathLength);
+        DisplayLength = StepLength + 1 + PathLength;
+    }
+    else
+    {
+        TailLength = sizeof(DisplayFile) - StepLength - 5;
+        RtlCopyMemory(DisplayFile, RdCurrentStep, StepLength);
+        DisplayFile[StepLength] = ' ';
+        DisplayFile[StepLength + 1] = '.';
+        DisplayFile[StepLength + 2] = '.';
+        DisplayFile[StepLength + 3] = '.';
+        RtlCopyMemory(DisplayFile + StepLength + 4,
+                      RdCurrentFile + PathLength - TailLength,
+                      TailLength);
+        DisplayLength = sizeof(DisplayFile) - 1;
+    }
+    DisplayFile[DisplayLength] = ANSI_NULL;
+
+    FwPrint(L"\rLoading files... %lu%% %hs", Percent, DisplayFile);
+
+    StatusLength = sizeof("Loading files... ") - 1;
+    for (i = Percent; i >= 10; i /= 10)
+        StatusLength++;
+    StatusLength += 2 + DisplayLength;
+    while (RdStatusLength > StatusLength)
+    {
+        FwPrint(L" ");
+        RdStatusLength--;
+    }
+    RdStatusLength = StatusLength;
 }
 
 static
@@ -68,7 +130,8 @@ RdRead(
     _In_ PRD_SOURCE Source,
     _In_ ULONGLONG Offset,
     _Out_writes_bytes_(Length) PUCHAR Buffer,
-    _In_ ULONGLONG Length)
+    _In_ ULONGLONG Length,
+    _In_ PCSTR CurrentFile)
 {
     ULONG Chunk;
 
@@ -87,7 +150,7 @@ RdRead(
         Buffer += Chunk;
         Offset += Chunk;
         Length -= Chunk;
-        RdAdvance(Chunk);
+        RdAdvance(Chunk, CurrentFile, "Reading");
     }
 
     return TRUE;
@@ -135,7 +198,11 @@ RdCopyIsoDirectory(
     if (!Directory)
         return FALSE;
 
-    if (!RdRead(Source, (ULONGLONG)Block * ISO_BLOCK_SIZE, Directory, Length))
+    if (!RdRead(Source,
+                (ULONGLONG)Block * ISO_BLOCK_SIZE,
+                Directory,
+                Length,
+                Path[0] ? Path : "ISO root directory"))
         goto Done;
 
     if (Measure)
@@ -182,14 +249,24 @@ RdCopyIsoDirectory(
         {
             *Measure += ALIGN_UP_BY((ULONGLONG)Size, RD_MAX_CLUSTER);
         }
-        else if (!Fat32CreateFileEx(&RdWriter, Child, Size, &Data) ||
-                 (Size != 0 &&
-                  !RdRead(Source,
-                          (ULONGLONG)LeUlong(Record + ISO_RECORD_EXTENT) * ISO_BLOCK_SIZE,
-                          Data,
-                          Size)))
+        else
         {
-            goto Done;
+            RdAdvance(0, Child, "Creating");
+            if (!Fat32CreateFileEx(&RdWriter, Child, Size, &Data))
+                goto Done;
+
+            if (Size != 0)
+            {
+                RdAdvance(0, Child, "Reading");
+                if (!RdRead(Source,
+                            (ULONGLONG)LeUlong(Record + ISO_RECORD_EXTENT) * ISO_BLOCK_SIZE,
+                            Data,
+                            Size,
+                            Child))
+                {
+                    goto Done;
+                }
+            }
         }
     }
 
@@ -227,7 +304,11 @@ RdOpenIso(
 {
     ULONGLONG Size;
 
-    if (!RdRead(Source, ISO_DESCRIPTOR_BLOCK * ISO_BLOCK_SIZE, Descriptor, ISO_BLOCK_SIZE) ||
+    if (!RdRead(Source,
+                ISO_DESCRIPTOR_BLOCK * ISO_BLOCK_SIZE,
+                Descriptor,
+                ISO_BLOCK_SIZE,
+                "ISO volume descriptor") ||
         Descriptor[0] != ISO_PRIMARY ||
         !RtlEqualMemory(Descriptor + 1, "CD001", 5))
     {
@@ -282,7 +363,11 @@ RdLoadIsoFile(
 
         IsDirectory = FALSE;
         Found = FALSE;
-        Offset = RdRead(Medium, (ULONGLONG)Block * ISO_BLOCK_SIZE, Directory, Length) ? 0 : Length;
+        Offset = RdRead(Medium,
+                        (ULONGLONG)Block * ISO_BLOCK_SIZE,
+                        Directory,
+                        Length,
+                        "ISO directory") ? 0 : Length;
 
         while (!Found && Offset + ISO_RECORD_NAME < Length)
         {
@@ -325,7 +410,11 @@ RdLoadIsoFile(
     if (!File->Memory)
         return FALSE;
 
-    return RdRead(Medium, (ULONGLONG)Block * ISO_BLOCK_SIZE, File->Memory, Length);
+    return RdRead(Medium,
+                  (ULONGLONG)Block * ISO_BLOCK_SIZE,
+                  File->Memory,
+                  Length,
+                  "RAM disk image");
 }
 
 static
@@ -336,9 +425,10 @@ RdWimProgress(
     _In_opt_ PCSTR CurrentPath)
 {
     UNREFERENCED_PARAMETER(Context);
-    UNREFERENCED_PARAMETER(CurrentPath);
 
-    RdAdvance(BytesAdvanced);
+    RdAdvance(BytesAdvanced,
+              CurrentPath ? CurrentPath : "WIM image",
+              "Extracting");
 }
 
 static
@@ -456,6 +546,11 @@ OslBuildRamdisk(
     RtlZeroMemory(&Medium, sizeof(Medium));
     RtlZeroMemory(&File, sizeof(File));
     Parent.Ramdisk = FALSE;
+    RdCopiedBytes = 0;
+    RdPercent = MAXULONG;
+    RdCurrentFile[0] = ANSI_NULL;
+    RdCurrentStep[0] = ANSI_NULL;
+    RdStatusLength = 0;
     RdTotalBytes = MAXULONGLONG;
 
     if (Image)
@@ -529,7 +624,10 @@ OslBuildRamdisk(
         File.Size = FileSize;
     }
 
-    FwPrint(L"\r                      \r");
+    FwPrint(L"\r");
+    for (i = 0; i < RdStatusLength; i++)
+        FwPrint(L" ");
+    FwPrint(L"\r");
 
     if (File.Memory)
         FwFreePages(File.Memory, (SIZE_T)File.Size);

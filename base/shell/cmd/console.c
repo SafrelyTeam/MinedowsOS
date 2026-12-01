@@ -74,6 +74,10 @@ VOID ConInKey(PINPUT_RECORD lpBuffer)
         {
             break;
         }
+        else if (lpBuffer->EventType == WINDOW_BUFFER_SIZE_EVENT)
+        {
+            break;
+        }
     }
     while (TRUE);
 }

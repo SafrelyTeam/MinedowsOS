@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "settings.h"
 #include "presenttrace.h"
 
 DPT_BANK g_DwmPresentTrace;
@@ -129,7 +130,7 @@ static void DwmDumpGpuWait(ULONG Session, ULONGLONG Frequency, ULONGLONG Start)
     _snprintf(Line, sizeof(Line), "DWM_GPU_WAIT_COUNTS samples=%lu lost=%lu failed=%lu polls=%llu sleeps=%llu max_sleep_us=%llu\n",
               GpuWaitCount, GpuWaitLost, Failed, Polls, Sleeps, MaxSleep * 1000000 / Frequency);
     Line[sizeof(Line) - 1] = 0;
-    OutputDebugStringA(Line);
+    DwmDebugOutputA(Line);
     for (Phase = 0; Phase < DWM_WAIT_PHASE_COUNT; ++Phase)
     {
         ULONGLONG Sum = 0;
@@ -146,7 +147,7 @@ static void DwmDumpGpuWait(ULONG Session, ULONGLONG Frequency, ULONGLONG Start)
                   FrameScratch[(GpuWaitCount - 1) * 99 / 100] * 1000000 / Frequency,
                   FrameScratch[GpuWaitCount - 1] * 1000000 / Frequency, Sum * 1000000 / Frequency);
         Line[sizeof(Line) - 1] = 0;
-        OutputDebugStringA(Line);
+        DwmDebugOutputA(Line);
     }
     for (Slot = 0; Slot < ARRAYSIZE(Worst) && Worst[Slot]; ++Slot)
     {
@@ -163,7 +164,7 @@ static void DwmDumpGpuWait(ULONG Session, ULONGLONG Frequency, ULONGLONG Start)
                   Timing->Ticks[DWM_WAIT_SLEEP] * 1000000 / Frequency,
                   Timing->Polls, Timing->Sleeps, Timing->MaxSleep * 1000000 / Frequency);
         Line[sizeof(Line) - 1] = 0;
-        OutputDebugStringA(Line);
+        DwmDebugOutputA(Line);
     }
 }
 
@@ -202,7 +203,7 @@ static void DwmDumpCadence(ULONG Session, ULONGLONG Frequency, ULONGLONG Start)
                       FrameScratch[(Count - 1) * 99 / 100] * 1000000 / Frequency,
                       FrameScratch[Count - 1] * 1000000 / Frequency, Over17, Over25, Over34);
             Line[sizeof(Line) - 1] = 0;
-            OutputDebugStringA(Line);
+            DwmDebugOutputA(Line);
         }
     }
     /* Associate the worst steady-state gaps with work and presentation time. */
@@ -227,7 +228,7 @@ static void DwmDumpCadence(ULONG Session, ULONGLONG Frequency, ULONGLONG Start)
                       FrameSamples[Index].Draw * 1000000 / Frequency,
                       FrameSamples[Index].Present * 1000000 / Frequency);
             Line[sizeof(Line) - 1] = 0;
-            OutputDebugStringA(Line);
+            DwmDebugOutputA(Line);
         }
     }
 }
