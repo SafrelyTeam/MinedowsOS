@@ -6,14 +6,29 @@ MinedowsOS is avalible thanks to the work LiberNT and of:
 
 - KRR1751 (Minedows krr) (minedowskrr@gmail.com)
 
+
+Inspiration from other projects:
+
+**UI:**
+- OpenGlass (https://github.com/ALTaleX531/OpenGlass)
+- msstyle editor (https://github.com/nptr/msstyleEditor)
+  - Reverse engineered Window animation by Isabella Lulamoon
+  (https://winclassic.net/thread/1825/research-dwm-animations-uxtheme-amap)
+- Windhawk (https://windhawk.net/)
+  - **Mods:** Translucent Windows, Basic Themer, Classic Theme
+
+**Other:**
+- Everything (https://www.voidtools.com/downloads/)
+- ...
+
+Without these projects, MinedowsOS will never exist, so huge thanks to them as well!
+
 ## LiberNT
 
 MinedowsOS is a modified version of LiberNT, and the code it inherits is the work of the LiberNT contributors. LiberNT is available thanks to the work of:
 
 - Ahmed ARIF (arif.ing@outlook.com)
 - Alula (git@alula.me)
-
-To be listed here, add your name to this section in your pull request.
 
 ## Artwork
 
