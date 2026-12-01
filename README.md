@@ -5,7 +5,7 @@ Windows 11 is "NT 10.0" and we all want an "open-source" alternative, so there w
 
 # Upcoming changes to different development
 > [!NOTE]
-> The only change you can find right now in this fork, is just a modified **LogonUI.exe** program, that includes a single button to spawn a Command Prompt in the Logon Screen. And anything else is the same, so downloading the source (or any releases) will be the same like already downloading **LiberNT.**
+> The build is still incomplete and may contain bugs. The first release will be until it can work pretty stable, with the new bootloader etc. And rebranding is still going...
 
 ### 1. No FreeLoader!
 - **LiberNT** with **ReactOS** uses something called "FreeLDR", which makes any OSes booting simpler, but when working with it in the Kernel mode, it could be a disaster. Windows had something similar back then, with "NTLDR" but after the NT 6.x (Windows Vista) has been released, now we have a whole "System partition" where is stored mostly "bootmgfw.efi" that will display the Legacy boot menu.
