@@ -1,3 +1,22 @@
+> [!IMPORTANT]
+> # MinedowsOS development is paused!
+> While MinedowsOS is build out of LiberNT, it is based in **NT 10.0.44** which is not really outdated comparing to **NT 10.0.46**
+>
+> We may could achieve the same thing, but getting to that stage, that in the **10.0.46** can now be a fully working .NET Framework installed,... is not more enough from us to handle all of that. [LiberNT](https://libernt.com) is now 92% ahead of Windows 11 and almost 12% comparing between **10.0.44** and **10.0.46.**
+>
+## What is already done?
+### ▪ Extended DWM
+  - DWM behaves exactly like Windows 11. While [LiberNT's](https://libernt.com) DWM is outdated, uses the same structure like Windows XP, so no **DWMWindow**, no **Class maps system** but ours will do have those features, meaning you can run **actual Windows Vista-11 msstyles themes on MinedowsOS!**
+  - [LiberNT's](https://libernt.com) DWM only has a function **DwmExtendFrameIntoClientArea()** API, which makes just the "blur" anywhere possible, while most of the calls that Windows' DWM already does is **missing.** For exp. those one what can do Aero Peek, or render the window by DWMWindow Class map - those are all gone. And MinedowsOS is importing them back.
+### ▪ Custom bootloader
+  - We were first who implemented a **fully working UEFI bootloader that don't uses FreeLoader.** That behaves like Windows' and now when LiberNT has it too, we will see how they differs from each other.
+### ▪ Numered drives support
+  - Windows already has a **hidden feature** that you can mount an Actual drive for exp. to: 0:\, 1:\,... and MinedowsOS improves this idea to a scale and implements it as a **native feature** to solve Letter overflow problem
+
+So stay tunned!
+---------------------------
+
+ 
 # MinedowsOS (LiberNT fork)
 Welcome to this page! MinedowsOS is a LiberNT fork of ReactOS, targeting Windows 11' compatibillity to run apps and drivers, under a same "behaivour" like Windows NT is doing!
 
