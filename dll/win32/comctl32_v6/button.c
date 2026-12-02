@@ -2996,7 +2996,19 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
     /* Draw label */
     if (!(cdrf & CDRF_DOERASE))
     {
-        DrawThemeBackground(theme, hDC, part, state, &box_rect, NULL);
+        BOOL radio = (btn_type == BS_RADIOBUTTON) || (btn_type == BS_AUTORADIOBUTTON);
+        UINT flags = radio ? DFCS_BUTTONRADIO : DFCS_BUTTONCHECK;
+
+        if (infoPtr->state & BST_INDETERMINATE)
+            flags = DFCS_BUTTON3STATE;
+        if (infoPtr->state & (BST_CHECKED | BST_INDETERMINATE)) flags |= DFCS_CHECKED;
+
+        if (infoPtr->state & BST_PUSHED) flags |= DFCS_PUSHED;
+        if (ex_style & WS_DISABLED) flags |= DFCS_INACTIVE;
+
+        if (FAILED(DrawThemeBackground(theme, hDC, part, state, &box_rect, NULL)))
+            DrawFrameControl(hDC, &box_rect, DFC_BUTTON, flags);
+
         if (dtFlags != (UINT)-1L)
             BUTTON_DrawThemedLabel(infoPtr, hDC, dtFlags, &image_rect, &text_rect, theme, part, state);
     }

@@ -306,7 +306,7 @@ DwmApplyThemeAnimation(VOID)
     {
         ANIMATIONINFO ai;
         ai.cbSize = sizeof(ai);
-        SystemParametersInfoW(SPI_GETANIMATIONINFO, sizeof(ai), &ai, 0);
+        SystemParametersInfoW(SPI_GETANIMATION, sizeof(ai), &ai, 0);
         if (ai.iMinAnimate != 1)
         {
             RemovePropW(Desktop, DWM_PROP_THEME_ANIM_OPEN);
