@@ -1,6 +1,6 @@
 > [!IMPORTANT]
 > # MinedowsOS development is paused!
-> While MinedowsOS is build out of LiberNT, it is based in **NT 10.0.44** which is not really outdated comparing to **NT 10.0.46**
+> While MinedowsOS is build out of LiberNT, it is based in **NT 10.0.44** which is now really outdated comparing to **NT 10.0.46**
 >
 > We may could achieve the same thing, but getting to that stage, that in the **10.0.46** can now be a fully working .NET Framework installed,... is not more enough from us to handle all of that. [LiberNT](https://libernt.com) is now 92% ahead of Windows 11 and almost 12% comparing between **10.0.44** and **10.0.46.**
 >
